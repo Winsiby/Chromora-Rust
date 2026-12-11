@@ -36,10 +36,8 @@ impl Workbench {
         div().id(SharedString::from(format!("group-{key}"))).w_full().flex().items_center().justify_between().min_h(px(34.)).px(px(2.)).py(px(5.))
             .border_b_1().border_color(theme::edge()).rounded(px(4.)).cursor_pointer().hover(|style|style.bg(theme::elevated()))
             .child(div().flex().items_center().gap(px(8.))
-                .child(div().w(px(2.)).h(px(12.)).rounded(px(1.)).bg(if open{theme::accent()}else{theme::edge()}))
+                .child(chevron(if open{Chevron::Down}else{Chevron::Right},if open{theme::accent()}else{theme::faint()}))
                 .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(label)))
-            .child(div().flex().items_center().gap(px(5.)).text_size(px(11.)).text_color(theme::faint())
-                .child(if open{"收起"}else{"展开"}).child(if open{"−"}else{"+"}))
             .on_click(cx.listener(move|this,_,w,cx|{if !this.commit_pending_input(w,cx){return;}w.focus(&this.focus);this.tools.groups.insert(key,!open);cx.notify();})).into_any_element()
     }
     pub(super) fn reset_group_button(&self,key:&'static str,cx:&mut Context<Self>)->AnyElement{
@@ -137,6 +135,8 @@ impl Workbench {
             .on_mouse_up(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag_up.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}))
             .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}));}
         let label_target=target.clone();let reset_target=target.clone();let minus_target=target.clone();let plus_target=target.clone();let input_target=target;
+        let modified=enabled&&(value-default.clamp(min,max)).abs()>step*0.5;
+        let reset_click=cx.listener(move|this,_:&gpui::ClickEvent,w,cx|{if enabled{this.dispatch(this.action_for_value(&reset_target,default),w,cx);}});
         let input_id=id.clone();let display=if step<1.{format!("{value:.2}")}else{format!("{value:.0}")};let input_text=display.clone();
         let number=if let Some((key,input))=&self.tools.input{if *key==id{div().w(px(64.)).child(input.clone()).into_any_element()}else{number_label(&id,display,enabled,cx.listener(move|this,_,w,cx|{this.start_input(input_id.clone(),input_target.clone(),input_text.clone(),Some((min,max,step)),w,cx);})).into_any_element()}}
             else{number_label(&id,display,enabled,cx.listener(move|this,_,w,cx|{this.start_input(input_id.clone(),input_target.clone(),input_text.clone(),Some((min,max,step)),w,cx);})).into_any_element()};
@@ -152,9 +152,12 @@ impl Workbench {
                     .child(div().id(SharedString::from(format!("plus-{id}"))).w(px(20.)).h(px(24.)).flex().items_center().justify_center().rounded(px(4.))
                         .text_size(px(12.)).text_color(if enabled{theme::muted()}else{theme::faint()}).when(enabled,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated())))
                         .child("+").on_click(cx.listener(move|this,_,w,cx|{if enabled{this.dispatch(AppAction::StepControl(plus_target.clone(),step),w,cx);}})))
+                    // The reset slot keeps its width so rows do not shift; the arrow only shows once
+                    // the value differs from its default, which also marks the row as changed.
                     .child(div().id(SharedString::from(format!("reset-{id}"))).w(px(22.)).h(px(24.)).flex().items_center().justify_center().rounded(px(4.))
-                        .text_size(px(13.)).text_color(theme::faint()).when(enabled,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated()).text_color(theme::text())))
-                        .child("↺").on_click(cx.listener(move|this,_,w,cx|{if enabled{this.dispatch(this.action_for_value(&reset_target,default),w,cx);}})))))
+                        .text_size(px(13.)).text_color(theme::muted())
+                        .when(modified,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated()).text_color(theme::text()))
+                            .child("↺").on_click(reset_click)))))
             .child(track).into_any_element()
     }
     pub(super) fn crop_editor(&self,cx:&mut Context<Self>)->AnyElement{

@@ -98,7 +98,7 @@ impl Default for AppState {
         project_name:"未命名工程".into(),project_path:None,presets:vec![],presets_open:false,last_preset:None,
         color_clipboard:None,export_options:core::ExportOptions::default(),export_format:ExportFormat::Jpeg,
         preview:None,original_preview:None,preferences:Preferences::default(),zoom:ZoomMode::Fit,
-        busy:false,rendering:false,dirty:false,status:"打开照片，或将照片拖入画布".into(),
+        busy:false,rendering:false,dirty:false,status:"就绪".into(),
         error:None,panel:"landscape",compare:false,split:50.,peeking:false,
         histories:vec![],crop_editing:false,selected_mask:None,mask_overlay:false,original_geometry:None,original_is_full:false,edit_dirty_before:None,
         progress:None,can_cancel_operation:false,diagnostics:None } }
@@ -827,7 +827,7 @@ impl AppRoot {
         self.state.rendering=false;self.state.crop_editing=false;self.state.selected_mask=None;self.state.peeking=false;self.state.compare=false;
         self.state.dirty=false;self.state.error=None;
         self.project_path=None;self.project_name="未命名工程".into();self.project_requires_save_as=false;
-        self.state.status="打开照片，或将照片拖入画布".into();
+        self.state.status="就绪".into();
         self.workbench.update(cx,|workbench,_|workbench.reset_interaction());
         self.sync_workbench(cx);
     }

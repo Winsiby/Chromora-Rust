@@ -76,16 +76,15 @@ impl Workbench {
             .child(div().flex().flex_shrink_0().items_center().gap(px(10.))
                 .child(div().w(px(34.)).h(px(34.)).rounded(px(8.)).overflow_hidden().bg(theme::well())
                     .child(img(ImageSource::Image(branding_icon())).size_full().object_fit(ObjectFit::Contain)))
-                .child(div().flex().flex_col().gap(px(1.)).mr(px(16.))
-                    .child(div().font_family("Segoe UI").text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Chromora"))
-                    .child(div().text_size(px(10.)).text_color(theme::muted()).child("照片工作台")))
+                .child(div().mr(px(16.))
+                    .child(div().font_family("Segoe UI").text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Chromora")))
                 .child(action_button("open-images","导入照片",!busy,false,AppAction::OpenImage,self.on_action.clone()))
-                .child(action_button("open-folder","文件夹",!busy,false,AppAction::OpenFolder,self.on_action.clone()))
+                .child(action_button("open-folder","导入文件夹",!busy,false,AppAction::OpenFolder,self.on_action.clone()))
                 .child(action_button("open-project","打开工程",!busy,false,AppAction::OpenProject,self.on_action.clone())))
             .child(div().flex().flex_1().min_w_0().items_center().justify_end().gap(px(10.))
                 .child(div().max_w(px(200.)).min_w_0().flex().flex_col().gap(px(3.)).text_size(px(11.)).text_color(theme::muted())
                     .child(div().truncate().text_color(theme::text()).child(self.snapshot.project_name.clone()))
-                    .child(div().truncate().child(self.snapshot.image_name.clone().unwrap_or_else(||"照片工作台".into()))))
+                    .when_some(self.snapshot.image_name.clone(),|d,name|d.child(div().truncate().child(name))))
                 .when(self.snapshot.dirty,|d|d.child(div().flex().flex_shrink_0().items_center().gap(px(5.))
                     .child(div().w(px(5.)).h(px(5.)).rounded(px(3.)).bg(theme::accent()))
                     .child(div().text_size(px(10.)).text_color(theme::muted()).child("未保存"))))
@@ -95,7 +94,7 @@ impl Workbench {
 
     fn tool_rail(&self,cx:&mut Context<Self>)->AnyElement {
         if !self.show_rail {
-            return self.restore_strip("restore-rail","工具",true,cx);
+            return self.restore_strip("restore-rail",true,cx);
         }
         let mut rail=div().w(px(theme::TOOL_RAIL_WIDTH)).h_full().flex_shrink_0().flex().flex_col().items_center().gap(px(5.)).py(px(15.))
             .bg(theme::shell()).border_r_1().border_color(theme::edge());
@@ -111,7 +110,7 @@ impl Workbench {
                 .on_click(move|_,w,cx|click(AppAction::SetPanel(id),w,cx))
                 .on_key_down(move|event,w,cx|{if !event.is_held&&matches!(event.keystroke.key.as_str(),"enter"|"return"|"space"|" "){cx.stop_propagation();keyboard(AppAction::SetPanel(id),w,cx);}}));
         }
-        rail.child(div().flex_1()).child(self.chrome_button("collapse-rail","收起",cx.listener(|this,_,window,cx|{
+        rail.child(div().flex_1()).child(self.chrome_icon_button("collapse-rail",Chevron::Left,cx.listener(|this,_,window,cx|{
             window.focus(&this.focus);this.show_rail=false;this.defer_fit.set(true);cx.notify();
         }))).into_any_element()
     }
@@ -130,7 +129,10 @@ impl Workbench {
                 .child(action_button("undo","撤销",self.snapshot.can_undo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Undo,self.on_action.clone()))
                 .child(action_button("redo","重做",self.snapshot.can_redo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Redo,self.on_action.clone()))
                 .child(action_button("compare","分屏对比",enabled,self.snapshot.compare,AppAction::ToggleCompare,self.on_action.clone()))
-                .child(action_button("reset-photo","重置",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone())))
+                // A divider keeps the destructive reset apart from the frequent compare toggle.
+                // Reset is a single undo step, so Ctrl+Z restores a mis-click.
+                .child(div().w(px(1.)).h(px(20.)).mx(px(6.)).flex_shrink_0().bg(theme::edge()))
+                .child(action_button("reset-photo","重置全部",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone())))
     }
 
     fn canvas_area(&self,window:&Window,cx:&mut Context<Self>,pending:Option<PendingZoom>)->impl IntoElement + use<> {
@@ -208,13 +210,18 @@ impl Workbench {
     }
     fn filmstrip(&self,cx:&mut Context<Self>)->AnyElement {
         if !self.show_filmstrip {
-            return self.restore_bar("restore-filmstrip","显示照片条",cx);
+            return self.restore_bar("restore-filmstrip",cx);
+        }
+        if self.snapshot.photos.is_empty() {
+            // Nothing to show yet: a thin bar instead of an empty 112 px strip.
+            return div().id("filmstrip-empty").h(px(theme::COLLAPSED_STRIP)).flex_shrink_0().w_full().flex().items_center().px(px(16.))
+                .bg(theme::shell()).border_t_1().border_color(theme::edge())
+                .text_size(px(11.)).text_color(theme::muted()).child("尚未导入照片").into_any_element();
         }
         div().h(px(theme::FILMSTRIP_HEIGHT)).flex_shrink_0().w_full().flex().items_center().gap(px(12.)).px(px(16.)).bg(theme::shell()).border_t_1().border_color(theme::edge())
-            .child(div().w(px(42.)).flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
-                .child(div().text_size(px(11.)).text_color(theme::muted()).child("照片"))
-                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(format!("{:02}",self.snapshot.photos.len())))
-                .child(self.chrome_button("collapse-filmstrip","收起",cx.listener(|this,_,window,cx|{
+            .child(div().w(px(42.)).flex_shrink_0().flex().flex_col().items_center().gap(px(6.))
+                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(filmstrip_count_label(self.snapshot.current_index,self.snapshot.photos.len())))
+                .child(self.chrome_icon_button("collapse-filmstrip",Chevron::Down,cx.listener(|this,_,window,cx|{
                     window.focus(&this.focus);this.show_filmstrip=false;this.defer_fit.set(true);cx.notify();
                 }))))
             .when(!self.snapshot.photos.is_empty(),|row|row.child(action_button("clear-photos","清空照片",!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::ClearPhotos,self.on_action.clone())))
@@ -232,7 +239,7 @@ impl Workbench {
 
     fn inspector(&self,cx:&mut Context<Self>)->AnyElement {
         if !self.show_inspector {
-            return self.restore_strip("restore-inspector","面板",false,cx);
+            return self.restore_strip("restore-inspector",false,cx);
         }
         let (title,description)=match self.snapshot.panel {
             "landscape"=>("调色","影调、曲线与颜色"),"portrait"=>("人像","局部肤色与细节修饰"),
@@ -241,7 +248,7 @@ impl Workbench {
         let heading=div().flex_shrink_0().px(px(INSET)).py(px(15.)).border_b_1().border_color(theme::edge())
             .child(div().flex().items_center().justify_between().gap(px(8.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(self.chrome_button("collapse-inspector","收起",cx.listener(|this,_,window,cx|{
+                .child(self.chrome_icon_button("collapse-inspector",Chevron::Right,cx.listener(|this,_,window,cx|{
                     window.focus(&this.focus);this.show_inspector=false;this.defer_fit.set(true);cx.notify();
                 }))))
             .child(div().mt(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(description));
@@ -251,7 +258,6 @@ impl Workbench {
                 body=body.child(self.diagnostics_panel()).child(self.color_copy_buttons());
                 body=body.child(self.group_header("base","基础调色",cx));
                 if self.group_open("base"){
-                body=body.child(div().text_xs().text_color(theme::muted()).child("点击数值输入，双击名称重置该项。"));
                 for (key,label,min,max,step) in [
                     ("exposure","曝光",-3.,3.,0.05),("temperature","色温偏移",-100.,100.,1.),("tint","绿／洋红色调",-100.,100.,1.),
                     ("contrast","对比度",-100.,100.,1.),("highlights","高光",-100.,100.,1.),("shadows","阴影",-100.,100.,1.),
@@ -551,30 +557,31 @@ impl Workbench {
         }
         row.into_any_element()
     }
-    fn chrome_button(&self,id:&'static str,label:&'static str,listener:impl Fn(&gpui::ClickEvent,&mut Window,&mut App)+'static)->AnyElement {
-        div().id(id).h(px(26.)).px(px(7.)).flex_shrink_0().flex().items_center().justify_center()
+    /// Panel-level collapse control: an icon in a fixed spot, the same shape for rail, inspector and filmstrip.
+    fn chrome_icon_button(&self,id:&'static str,dir:Chevron,listener:impl Fn(&gpui::ClickEvent,&mut Window,&mut App)+'static)->AnyElement {
+        div().id(id).w(px(26.)).h(px(26.)).flex_shrink_0().flex().items_center().justify_center()
             .rounded(px(4.)).border_1().border_color(theme::edge()).bg(theme::panel())
-            .text_size(px(11.)).text_color(theme::muted()).child(label)
+            .child(chevron(dir,theme::muted()))
             .tab_stop(true).cursor_pointer()
-            .hover(|style|style.bg(theme::elevated()).text_color(theme::text()).border_color(theme::faint()))
+            .hover(|style|style.bg(theme::elevated()).border_color(theme::faint()))
             .focus(|style|style.border_color(theme::accent()))
             .on_click(listener)
             .into_any_element()
     }
-    fn restore_strip(&self,id:&'static str,label:&'static str,rail:bool,cx:&mut Context<Self>)->AnyElement {
+    fn restore_strip(&self,id:&'static str,rail:bool,cx:&mut Context<Self>)->AnyElement {
         div().id(id).w(px(theme::COLLAPSED_STRIP)).h_full().flex_shrink_0().flex().flex_col().items_center().justify_center()
             .bg(theme::shell()).when(rail,|strip|strip.border_r_1()).when(!rail,|strip|strip.border_l_1()).border_color(theme::edge())
-            .child(self.chrome_button(if rail{"expand-rail"}else{"expand-inspector"},label,cx.listener(move|this,_,window,cx|{
+            .child(self.chrome_icon_button(if rail{"expand-rail"}else{"expand-inspector"},if rail{Chevron::Right}else{Chevron::Left},cx.listener(move|this,_,window,cx|{
                 window.focus(&this.focus);
                 if rail{this.show_rail=true;}else{this.show_inspector=true;}
                 this.defer_fit.set(true);cx.notify();
             })))
             .into_any_element()
     }
-    fn restore_bar(&self,id:&'static str,label:&'static str,cx:&mut Context<Self>)->AnyElement {
+    fn restore_bar(&self,id:&'static str,cx:&mut Context<Self>)->AnyElement {
         div().id(id).h(px(theme::COLLAPSED_STRIP)).w_full().flex_shrink_0().flex().items_center().justify_center()
             .bg(theme::shell()).border_t_1().border_color(theme::edge())
-            .child(self.chrome_button("expand-filmstrip",label,cx.listener(|this,_,window,cx|{
+            .child(self.chrome_icon_button("expand-filmstrip",Chevron::Up,cx.listener(|this,_,window,cx|{
                 window.focus(&this.focus);this.show_filmstrip=true;this.defer_fit.set(true);cx.notify();
             })))
             .into_any_element()
@@ -641,8 +648,10 @@ impl Render for Workbench {
 fn action_button(id:impl Into<SharedString>,label:impl Into<SharedString>,enabled:bool,selected:bool,action:AppAction,handler:ActionHandler)->impl IntoElement {
     let primary=selected&&matches!(&action,AppAction::Export(_)|AppAction::OpenImage);
     let mut button=div().id(id.into()).h(px(32.)).px(px(11.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(5.)).border_1()
-        .border_color(if primary&&enabled{theme::accent()}else if selected&&enabled{theme::faint()}else{theme::edge()})
-        .bg(if primary&&enabled{theme::accent()}else if selected{theme::elevated()}else{theme::panel()})
+        // Disabled buttons sink into the shell with a half-strength border, so they no longer
+        // read as "slightly grey but clickable" next to enabled ones.
+        .border_color(if !enabled{gpui::Rgba{a:0.45,..theme::edge()}}else if primary{theme::accent()}else if selected{theme::faint()}else{theme::edge()})
+        .bg(if !enabled{theme::shell()}else if primary{theme::accent()}else if selected{theme::elevated()}else{theme::panel()})
         .text_size(px(11.)).font_weight(if primary{FontWeight::SEMIBOLD}else{FontWeight::NORMAL})
         .text_color(if !enabled{theme::faint()}else if primary{theme::canvas()}else if selected{theme::accent()}else{theme::text()}).child(div().min_w_0().truncate().child(label.into()));
     if enabled {let click=handler.clone();let key_action=action.clone();button=button.tab_stop(true).cursor_pointer()
@@ -671,6 +680,23 @@ fn tool_icon(kind:&'static str,selected:bool)->impl IntoElement {
             _=>{circle(window,12.,12.,9.);line(window,&[[12.,11.],[12.,18.]]);circle(window,12.,7.,0.7);}
         }
     }).w(px(24.)).h(px(24.))
+}
+/// "1 张" for a single photo, "3 / 12" (current / total, 1-based) once there are several.
+fn filmstrip_count_label(current:usize,total:usize)->String{
+    if total<=1 {format!("{total} 张")} else {format!("{} / {total}",current.min(total-1)+1)}
+}
+#[derive(Clone,Copy,PartialEq,Debug)]enum Chevron{Left,Right,Up,Down}
+/// Drawn with paths like the rail icons, so it does not depend on a font having the glyph.
+fn chevron(dir:Chevron,color:gpui::Rgba)->impl IntoElement {
+    canvas(move|_,_,_|(),move|bounds,_,window,_|{
+        let points:[[f32;2];3]=match dir{
+            Chevron::Left=>[[8.,2.],[4.,6.],[8.,10.]],
+            Chevron::Right=>[[4.,2.],[8.,6.],[4.,10.]],
+            Chevron::Up=>[[2.,8.],[6.,4.],[10.,8.]],
+            Chevron::Down=>[[2.,4.],[6.,8.],[10.,4.]],
+        };
+        paint_line(window,&points.iter().map(|p|point(bounds.origin.x+px(p[0]),bounds.origin.y+px(p[1]))).collect::<Vec<_>>(),color);
+    }).w(px(12.)).h(px(12.))
 }
 fn slider_drag_flag(states:&RefCell<BTreeMap<String,Rc<Cell<bool>>>>,key:&str)->Rc<Cell<bool>>{
     states.borrow_mut().entry(key.to_owned()).or_insert_with(||Rc::new(Cell::new(false))).clone()
@@ -721,6 +747,12 @@ fn swatch(colors:Vec<[u8;3]>)->gpui::Div {
         let open=display_size(4000,3000,ZoomMode::Fit,1.,1024.,650.,full);
         let collapsed=display_size(4000,3000,ZoomMode::Fit,1.,1024.,650.,slim);
         assert!(collapsed.0>open.0&&collapsed.1>open.1);
+    }
+    #[test]fn filmstrip_count_reads_as_position_not_padded_counter(){
+        assert_eq!(filmstrip_count_label(0,1),"1 张");
+        assert_eq!(filmstrip_count_label(0,12),"1 / 12");
+        assert_eq!(filmstrip_count_label(2,12),"3 / 12");
+        assert_eq!(filmstrip_count_label(99,3),"3 / 3");
     }
     #[test]fn drag_region_works_in_every_direction(){let r=region_from_points([0.8,0.7],[0.2,0.1]);assert!((r.x-0.2).abs()<1e-6);assert!((r.y-0.1).abs()<1e-6);assert!((r.width-0.6).abs()<1e-6);assert!((r.height-0.6).abs()<1e-6);}
     #[test]fn imported_close_curve_points_keep_x_and_allow_y_edits(){
