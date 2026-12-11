@@ -481,7 +481,9 @@ impl AppRoot {
                         if !r.state.crop_editing{if let Some(item)=r.state.thumbnails.get_mut(index){item.preview=thumb;item.adjusted=photo_is_adjusted(&doc);}}
                         full_doc=Some(render_doc);r.state.documents[index]=doc;r.state.preview=Some(preview);r.state.diagnostics=Some(diagnostics);
                         if let Some(original)=original{r.state.original_preview=Some(original);r.state.original_geometry=Some(geometry);r.state.original_is_full=false;}
-                        if !r.state.busy&&r.operation_id==operation&&r.state.error.is_none(){r.state.status="快速预览".into();}
+                        // In 适合 mode this pass is final (no full-resolution pass follows), so don't leave a "still working" label behind.
+                        // The error line is shown separately; a leftover import error must not freeze the status on 正在更新预览.
+                        if !r.state.busy&&r.operation_id==operation{r.state.status=if full{"快速预览"}else{"就绪"}.into();}
                     },Err(CoreError::Cancelled)=>{},Err(e)=>{if !r.state.busy&&r.operation_id==operation{r.state.error=Some(e.to_string());}}}
                     r.sync_workbench(cx);true
                 }).unwrap_or(true);
@@ -500,7 +502,7 @@ impl AppRoot {
                         if id!=r.render_id || index!=r.state.current_index{return;}
                         match result {Ok((preview,original,diagnostics))=>{r.state.preview=Some(preview);r.state.diagnostics=Some(diagnostics);
                             if let Some(original)=original{r.state.original_preview=Some(original);r.state.original_geometry=Some(geometry);r.state.original_is_full=true;}
-                            if !r.state.busy&&r.operation_id==operation&&r.state.error.is_none(){r.state.status="全分辨率".into();}},
+                            if !r.state.busy&&r.operation_id==operation{r.state.status="全分辨率".into();}},
                             Err(CoreError::Cancelled)=>{},Err(e)=>if !r.state.busy&&r.operation_id==operation{r.state.error=Some(e.to_string());}}
                         r.sync_workbench(cx);
                     });

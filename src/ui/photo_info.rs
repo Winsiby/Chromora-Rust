@@ -15,15 +15,27 @@ pub(super) fn photo_info_panel(
 
     if has_image {
         let (capture_rows, file_rows) = photo_info_rows(info, dimensions);
-        panel = panel
-            .child(info_group("拍摄", capture_rows))
-            .child(info_group("文件", file_rows))
-            .child(
+        // Ten rows of 无数据 say nothing ten times; one line says it once.
+        let no_capture_data = capture_rows.iter().all(|(_, value)| value == "无数据");
+        if no_capture_data {
+            panel = panel.child(info_group("拍摄", Vec::new())).child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("这张照片没有拍摄记录"),
+            );
+        } else {
+            panel = panel.child(info_group("拍摄", capture_rows));
+        }
+        panel = panel.child(info_group("文件", file_rows));
+        if !no_capture_data {
+            panel = panel.child(
                 div()
                     .text_xs()
                     .text_color(theme::muted())
                     .child("相机风格仅显示原始记录，不代表预览效果。"),
             );
+        }
     } else {
         panel = panel.child(
             div()
@@ -123,7 +135,11 @@ fn photo_info_rows(
         (Some(value), None) => value.clone(),
         (None, _) => missing(),
     };
-    let camera = join_known([info.make.as_deref(), info.model.as_deref()], " ");
+    // Canon, Nikon and others repeat the maker in Model ("Canon" + "Canon EOS 5D Mark III"); show it once.
+    let make = info.make.as_deref().filter(|make| {
+        !info.model.as_deref().is_some_and(|model| model.trim().to_lowercase().starts_with(&make.trim().to_lowercase()))
+    });
+    let camera = join_known([make, info.model.as_deref()], " ");
     let focal = match (info.focal_length_mm, info.equivalent_focal_length_35mm) {
         (Some(actual), Some(equivalent)) => {
             format!("{} mm / {} mm eq", number(actual), number(equivalent))
@@ -229,7 +245,7 @@ fn photo_info_rows(
         (
             "位深",
             info.bit_depth_per_sample
-                .map(|bits| format!("{bits} bit / channel"))
+                .map(|bits| format!("{bits} 位 / 通道"))
                 .unwrap_or_else(missing),
         ),
         ("色彩配置", profile),
