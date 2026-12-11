@@ -93,8 +93,11 @@ pub fn zoom_button_flags(zoom: &ZoomMode) -> (bool, bool, bool) {
     }
 }
 
-pub fn zoom_readout(zoom: &ZoomMode) -> Option<String> {
+/// `fit_percent` is what 适合 works out to for the current photo and window.
+pub fn zoom_readout(zoom: &ZoomMode, fit_percent: Option<f32>) -> Option<String> {
     match zoom {
+        // 适合 is a mode, not a ratio, so say what it currently means.
+        ZoomMode::Fit => fit_percent.filter(|p| p.is_finite() && *p > 0.).map(|p| format!("{p:.0}%")),
         ZoomMode::Percent(percent) if (*percent - 100.).abs() >= 0.51 && (*percent - 200.).abs() >= 0.51 => {
             Some(format!("{percent:.0}%"))
         }
@@ -361,8 +364,10 @@ mod tests {
         assert_eq!(wheel_zoom_percent(800., 30.), 800.);
         assert_eq!(zoom_button_flags(&ZoomMode::Percent(200.)), (false, false, true));
         assert_eq!(zoom_button_flags(&ZoomMode::Percent(150.)), (false, false, false));
-        assert_eq!(zoom_readout(&ZoomMode::Percent(150.)).as_deref(), Some("150%"));
-        assert!(zoom_readout(&ZoomMode::Fit).is_none());
+        assert_eq!(zoom_readout(&ZoomMode::Percent(150.), None).as_deref(), Some("150%"));
+        assert!(zoom_readout(&ZoomMode::Fit, None).is_none());
+        assert_eq!(zoom_readout(&ZoomMode::Fit, Some(63.4)).as_deref(), Some("63%"));
+        assert!(zoom_readout(&ZoomMode::Actual, Some(63.4)).is_none());
     }
 
     #[test]

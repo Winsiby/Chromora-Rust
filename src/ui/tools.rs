@@ -120,16 +120,24 @@ impl Workbench {
         let target_down=target.clone();let target_move=target.clone();let drag_down=drag.clone();let drag_move=drag.clone();let drag_up=drag.clone();let key_target=target.clone();
         let focus=self.slider_focus.borrow_mut().entry(id.clone()).or_insert_with(||cx.focus_handle()).clone();let focus_down=focus.clone();
         let nested=self.snapshot.crop_editing;
+        // Temperature and tint draw which way they push the color instead of a plain track.
+        let gradient=track_gradient(&id);
         let mut track=div().id(SharedString::from(format!("slider-{id}"))).relative().h(px(18.)).flex_1().min_w_0().rounded(px(3.)).track_focus(&focus).focus(|style|style.bg(theme::well()))
             .child(canvas(move|b,_,_|{measure.set(b);},move|b,_,window:&mut Window,_|{
                 let width=f32::from(b.size.width).max(0.);
                 let left=b.origin.x;let center=b.origin.y+b.size.height/2.;
                 let at=left+px(fraction*width);let anchor=left+px(origin*width);
                 let thumb=left+px((fraction*width-4.).clamp(0.,(width-8.).max(0.)));
-                window.paint_quad(gpui::fill(Bounds::new(point(left,center-px(1.5)),gpui::size(px(width),px(3.))),theme::edge()).corner_radii(px(1.5)));
-                window.paint_quad(gpui::fill(Bounds::new(point(anchor.min(at),center-px(1.5)),gpui::size((at-anchor).abs(),px(3.))),
-                    if enabled{gpui::Rgba{a:0.7,..theme::accent()}}else{gpui::Rgba{a:0.4,..theme::faint()}}).corner_radii(px(1.5)));
-                if min<0. && max>0.{window.paint_quad(gpui::fill(Bounds::new(point(anchor-px(0.5),center-px(4.)),gpui::size(px(1.),px(8.))),theme::faint()));}
+                let track_bounds=Bounds::new(point(left,center-px(1.5)),gpui::size(px(width),px(3.)));
+                if let Some((from,to))=gradient{
+                    let alpha=if enabled{0.85}else{0.35};
+                    window.paint_quad(gpui::fill(track_bounds,gpui::linear_gradient(90.,gpui::linear_color_stop(gpui::Rgba{a:alpha,..from},0.),gpui::linear_color_stop(gpui::Rgba{a:alpha,..to},1.))).corner_radii(px(1.5)));
+                }else{
+                    window.paint_quad(gpui::fill(track_bounds,theme::edge()).corner_radii(px(1.5)));
+                }
+                if gradient.is_none(){window.paint_quad(gpui::fill(Bounds::new(point(anchor.min(at),center-px(1.5)),gpui::size((at-anchor).abs(),px(3.))),
+                    if enabled{gpui::Rgba{a:0.7,..theme::accent()}}else{gpui::Rgba{a:0.4,..theme::faint()}}).corner_radii(px(1.5)));}
+                if min<0. && max>0.{window.paint_quad(gpui::fill(Bounds::new(point(anchor-px(0.5),center-px(4.)),gpui::size(px(1.),px(8.))),if gradient.is_some(){theme::text()}else{theme::faint()}));}
                 window.paint_quad(gpui::fill(Bounds::new(point(thumb,center-px(4.)),gpui::size(px(8.),px(8.))),
                     if enabled{theme::text()}else{theme::faint()}).corner_radii(px(4.)));
             }).absolute().size_full());
@@ -290,6 +298,14 @@ fn parse_mask_name(text:&str)->Result<String,String>{
     let name=text.trim();
     if name.is_empty() || name.chars().count()>40 {return Err("名称应为1到40个字".into());}
     Ok(name.to_owned())
+}
+/// Track colors for sliders whose direction is a color shift (cool to warm, green to magenta).
+fn track_gradient(id:&str)->Option<(gpui::Rgba,gpui::Rgba)>{
+    match id{
+        "temperature"|"postTemperature"=>Some((gpui::rgb(0x5b8fd6),gpui::rgb(0xd9a24a))),
+        "tint"=>Some((gpui::rgb(0x5fae6a),gpui::rgb(0xc25bb4))),
+        _=>None,
+    }
 }
 fn slider_value(p:Point<Pixels>,bounds:Bounds<Pixels>,min:f32,max:f32,step:f32)->f32{let f=((f32::from(p.x)-f32::from(bounds.origin.x))/f32::from(bounds.size.width).max(1.)).clamp(0.,1.);((min+f*(max-min))/step).round().mul_add(step,0.).clamp(min,max)}
 fn this_ratio(a:Option<f32>,b:Option<f32>)->bool{match(a,b){(None,None)=>true,(Some(a),Some(b))=>(a-b).abs()<0.001,_=>false}}
