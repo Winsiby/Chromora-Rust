@@ -89,8 +89,8 @@ impl Workbench {
                 .child(self.zoom_tools()).child(self.history_tools())))
             .child(div().flex().flex_1().min_w_0().items_center().justify_end().gap(px(10.))
                 .child(div().max_w(px(200.)).min_w_0().flex().flex_col().gap(px(3.)).text_size(px(11.)).text_color(theme::muted())
-                    .child(div().truncate().text_color(theme::text()).child(self.snapshot.project_name.clone()))
-                    .when_some(self.snapshot.image_name.clone(),|d,name|d.child(div().truncate().child(name))))
+                    .child(div().truncate().text_color(theme::text()).child(ellipsize(&self.snapshot.project_name,198.,11.)))
+                    .when_some(self.snapshot.image_name.clone(),|d,name|d.child(div().truncate().child(ellipsize(&name,198.,11.)))))
                 .when(self.snapshot.dirty,|d|d.child(div().flex().flex_shrink_0().items_center().gap(px(5.))
                     .child(div().w(px(5.)).h(px(5.)).rounded(px(3.)).bg(theme::accent()))
                     .child(div().text_size(px(10.)).text_color(theme::muted()).child("未保存"))))
@@ -248,7 +248,7 @@ impl Workbench {
                         .border_1().border_color(if selected{theme::accent()}else{theme::edge()}).rounded(px(5.)).bg(if selected{theme::elevated()}else{theme::well()})
                         .cursor_pointer().hover(|s|s.bg(theme::elevated()))
                         .child(img(ImageSource::Render(photo.preview.clone())).w_full().h(px(56.)).object_fit(ObjectFit::Contain))
-                        .child(div().text_size(px(10.)).truncate().text_color(if selected{theme::text()}else{theme::muted()}).child(format!("{}{}",if photo.adjusted{"● "}else{""},photo.name)))
+                        .child(div().text_size(px(10.)).truncate().text_color(if selected{theme::text()}else{theme::muted()}).child(ellipsize(&format!("{}{}",if photo.adjusted{"● "}else{""},photo.name),100.,10.)))
                         .on_click(move|_,w,cx|action(AppAction::SelectPhoto(index),w,cx))
                 }))).into_any_element()
     }
@@ -718,6 +718,22 @@ fn tool_icon(kind:&'static str,selected:bool)->impl IntoElement {
 fn filmstrip_count_label(current:usize,total:usize)->String{
     if total<=1 {format!("{total} 张")} else {format!("{} / {total}",current.min(total-1)+1)}
 }
+/// Conservative width of one character in em: CJK, full-width and symbol glyphs take a full em,
+/// everything else is counted at 0.6 em (wider than Segoe UI's average, so we cut early, never late).
+fn char_em(c:char)->f32{
+    let wide=matches!(c,'\u{1100}'..='\u{115F}'|'\u{2500}'..='\u{27BF}'|'\u{2E80}'..='\u{A4CF}'|'\u{AC00}'..='\u{D7A3}'|'\u{F900}'..='\u{FAFF}'|'\u{FE30}'..='\u{FE4F}'|'\u{FF00}'..='\u{FF60}'|'\u{FFE0}'..='\u{FFE6}');
+    if wide{1.}else{0.6}
+}
+/// Ends `text` with … when it would not fit in `max_px` at `font_px`.
+/// gpui 0.2.2's `.truncate()` caches the first, unconstrained measurement of no-wrap text and then
+/// clips without an ellipsis (zed-industries/zed#59928), so labels are shortened before gpui sees them.
+fn ellipsize(text:&str,max_px:f32,font_px:f32)->String{
+    let total:f32=text.chars().map(char_em).sum::<f32>()*font_px;
+    if total<=max_px{return text.to_owned();}
+    let budget=max_px-font_px;let mut used=0.;let mut out=String::new();
+    for c in text.chars(){let w=char_em(c)*font_px;if used+w>budget{break;}used+=w;out.push(c);}
+    out.push('…');out
+}
 #[derive(Clone,Copy,PartialEq,Debug)]enum Chevron{Left,Right,Up,Down}
 /// Drawn with paths like the rail icons, so it does not depend on a font having the glyph.
 fn chevron(dir:Chevron,color:gpui::Rgba)->impl IntoElement {
@@ -775,6 +791,22 @@ fn swatch(colors:Vec<[u8;3]>)->gpui::Div {
 }
 #[cfg(test)]mod tests{
     use super::*;
+    fn estimated_px(s:&str,font:f32)->f32{s.chars().map(char_em).sum::<f32>()*font}
+    #[test]fn ellipsize_keeps_short_labels_untouched(){
+        assert_eq!(ellipsize("IMG_6922.JPG",100.,10.),"IMG_6922.JPG");
+        assert_eq!(ellipsize("未命名工程",198.,11.),"未命名工程");
+    }
+    #[test]fn ellipsize_cuts_long_labels_with_an_ellipsis_that_fits(){
+        let long="● 1022_Adobe_DNG_Converter_Canon_EOS_5D_Mark_III.dng";
+        let cut=ellipsize(long,100.,10.);
+        assert!(cut.ends_with('…'));assert!(cut.starts_with("● 1022_"));
+        assert!(estimated_px(&cut,10.)<=100.+10.*0.6,"{cut} too wide");
+    }
+    #[test]fn ellipsize_counts_cjk_as_full_width(){
+        let cut=ellipsize("非常非常非常非常长的中文工程名称",100.,10.);
+        assert!(cut.ends_with('…'));
+        assert!(cut.chars().count()<=10,"{cut}");
+    }
     #[test]fn fixed_zoom_preserves_device_pixel_size_across_windows_dpi(){for dpi in [1.,1.25,1.5,2.]{let(w,h)=preview_logical_size(1600,1000,ZoomMode::Actual,dpi).unwrap();assert!((w*dpi-1600.).abs()<0.01);assert!((h*dpi-1000.).abs()<0.01);}}
     #[test]fn fit_grows_when_chrome_collapses(){
         let full=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT,header:theme::CANVAS_HEADER_HEIGHT};
