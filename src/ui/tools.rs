@@ -174,7 +174,8 @@ impl Workbench {
             .child(div().id("begin-crop").px(px(10.)).py(px(9.)).border_1().border_color(theme::paper()).cursor_pointer().child("编辑构图")
                 .on_click(cx.listener(|this,_,w,cx|{if !this.enabled()||!this.commit_pending_input(w,cx){return;}this.tools.crop=Some(this.snapshot.settings.geometry.crop.unwrap_or_default());this.dispatch(AppAction::BeginEdit,w,cx);this.dispatch(AppAction::SetCropEditing(true),w,cx);cx.notify();})))
             .child(action_button("reset-geometry","恢复原构图",self.enabled()&&geometry_changed,false,AppAction::ResetGeometry,self.on_action.clone())).into_any_element();}
-        body=body.child(div().text_xs().text_color(theme::muted()).child("拖出裁剪框，框内拖动可移动。Enter确认，Esc取消。"));
+        body=body.child(div().text_xs().text_color(theme::muted()).child("拖出裁剪框，框内拖动可移动"))
+            .child(div().text_xs().text_color(theme::muted()).child("Enter 确认，Esc 取消"));
         let mut ratios=div().flex().flex_wrap().gap(px(5.));
         let (sw,sh)=self.snapshot.source_size.unwrap_or((1,1));let (gw,gh)=output_dimensions(sw,sh,&self.visible_geometry());
         for (id,label,ratio)in[("free","自由",None),("original","原比例",Some(gw as f32/gh.max(1)as f32)),("square","1:1",Some(1.)),("portrait","4:5",Some(0.8)),("photo","3:2",Some(1.5)),("wide","16:9",Some(16./9.))]{
@@ -196,7 +197,8 @@ impl Workbench {
     }
     pub(super) fn mask_editor(&self,cx:&mut Context<Self>)->AnyElement{
         let enabled=self.enabled();let mut body=div().flex().flex_col().gap(px(11.)).child(section_title("局部蒙版"))
-            .child(div().text_xs().text_color(theme::muted()).child("先选形状，再在照片上拖出范围。选中后可拖动控制点。"));
+            .child(div().text_xs().text_color(theme::muted()).child("先选形状，再在照片上拖出范围"))
+            .child(div().text_xs().text_color(theme::muted()).child("选中后可拖动控制点"));
         let mut buttons=div().flex().gap(px(6.));
         for(radial,label)in[(false,"线性渐变"),(true,"径向椭圆")]{buttons=buttons.child(div().id(if radial{"new-radial-mask"}else{"new-linear-mask"}).px(px(8.)).py(px(7.)).border_1().border_color(if self.tools.mask_draw==Some(radial){theme::accent()}else{theme::edge()}).when(self.tools.mask_draw==Some(radial),|d|d.bg(theme::elevated()).text_color(theme::accent())).cursor_pointer().child(label)
             .on_click(cx.listener(move|this,_,w,cx|{if enabled{this.tools.mask_draw=Some(radial);this.dispatch(AppAction::SetMaskOverlay(true),w,cx);cx.notify();}})));}

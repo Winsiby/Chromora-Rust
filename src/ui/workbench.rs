@@ -291,7 +291,9 @@ impl Workbench {
             },
             "portrait"=>{
                 body=body.child(section_title("皮肤区域"))
-                    .child(div().text_xs().text_color(theme::muted()).child("先拖出皮肤区域，再调整。区域可使用方向键移动，Shift + 方向键调整大小。"));
+                    // One short sentence per line: gpui 0.2.2 wraps without CJK line-start rules, so long hints broke before a comma.
+                    .child(div().text_xs().text_color(theme::muted()).child("先拖出皮肤区域，再调整"))
+                    .child(div().text_xs().text_color(theme::muted()).child("方向键移动区域，Shift + 方向键调整大小"));
                 let choose=div().id("choose-region").px(px(10.)).py(px(8.)).border_1().border_color(theme::paper()).cursor_pointer()
                     .child(if self.editing_region{"取消框选"}else{"框选皮肤区域"})
                     .on_click(cx.listener(|this,_,window,cx|{if this.snapshot.busy{return;}window.focus(&this.focus);this.editing_region=!this.editing_region;

@@ -15,15 +15,27 @@ pub(super) fn photo_info_panel(
 
     if has_image {
         let (capture_rows, file_rows) = photo_info_rows(info, dimensions);
-        panel = panel
-            .child(info_group("拍摄", capture_rows))
-            .child(info_group("文件", file_rows))
-            .child(
+        // Ten rows of 无数据 say nothing ten times; one line says it once.
+        let no_capture_data = capture_rows.iter().all(|(_, value)| value == "无数据");
+        if no_capture_data {
+            panel = panel.child(info_group("拍摄", Vec::new())).child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("这张照片没有拍摄记录"),
+            );
+        } else {
+            panel = panel.child(info_group("拍摄", capture_rows));
+        }
+        panel = panel.child(info_group("文件", file_rows));
+        if !no_capture_data {
+            panel = panel.child(
                 div()
                     .text_xs()
                     .text_color(theme::muted())
                     .child("相机风格仅显示原始记录，不代表预览效果。"),
             );
+        }
     } else {
         panel = panel.child(
             div()
@@ -229,7 +241,7 @@ fn photo_info_rows(
         (
             "位深",
             info.bit_depth_per_sample
-                .map(|bits| format!("{bits} bit / channel"))
+                .map(|bits| format!("{bits} 位 / 通道"))
                 .unwrap_or_else(missing),
         ),
         ("色彩配置", profile),
