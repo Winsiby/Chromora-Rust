@@ -131,7 +131,7 @@ jobs:
 
       - name: Upload test package
         if: steps.version.outputs.publish != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Chromora-${{ steps.version.outputs.version }}-Windows-x64-Portable
           path: |
@@ -141,7 +141,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: steps.version.outputs.publish == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ steps.version.outputs.version }}
           name: Chromora ${{ steps.version.outputs.version }} · Windows x64 便携版
