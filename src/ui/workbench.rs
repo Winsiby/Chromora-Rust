@@ -71,7 +71,7 @@ impl Workbench {
         let handler=self.on_action.clone();window.defer(cx,move|window,app|handler(action,window,app));
     }
     fn enabled(&self)->bool{self.snapshot.image_size.is_some()&&!self.snapshot.busy}
-    fn top_bar(&self,merged:bool)->impl IntoElement + use<> {
+    fn top_bar(&self,merged:bool,fit_percent:Option<f32>)->impl IntoElement + use<> {
         let busy=self.snapshot.busy;let available=self.snapshot.image_size.is_some();
         div().h(px(theme::TOP_BAR_HEIGHT)).w_full().flex_shrink_0().flex().items_center().justify_between()
             .px(px(18.)).gap(px(12.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
@@ -86,7 +86,7 @@ impl Workbench {
             // On wide windows the canvas tools join the top bar, which gives the photo a whole extra row.
             .when(merged,|bar|bar.child(div().flex().flex_shrink_0().items_center().gap(px(14.))
                 .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(theme::edge()))
-                .child(self.zoom_tools()).child(self.history_tools())))
+                .child(self.zoom_tools(fit_percent)).child(self.history_tools())))
             .child(div().flex().flex_1().min_w_0().items_center().justify_end().gap(px(10.))
                 .child(div().max_w(px(200.)).min_w_0().flex().flex_col().gap(px(3.)).text_size(px(11.)).text_color(theme::muted())
                     .child(div().truncate().text_color(theme::text()).child(ellipsize(&self.snapshot.project_name,198.,11.)))
@@ -121,14 +121,14 @@ impl Workbench {
         }))).into_any_element()
     }
 
-    fn zoom_tools(&self)->gpui::Div {
+    fn zoom_tools(&self,fit_percent:Option<f32>)->gpui::Div {
         let enabled=self.snapshot.preview.is_some();
         let (fit,actual,double)=interaction::zoom_button_flags(&self.snapshot.zoom);
         div().flex().items_center().gap(px(3.)).min_w_0()
             .child(action_button("zoom-fit","适合",enabled,fit,AppAction::SetZoom(ZoomMode::Fit),self.on_action.clone()))
             .child(action_button("zoom-100","100%",enabled,actual,AppAction::SetZoom(ZoomMode::Actual),self.on_action.clone()))
             .child(action_button("zoom-200","200%",enabled,double,AppAction::SetZoom(ZoomMode::Percent(200.)),self.on_action.clone()))
-            .when_some(interaction::zoom_readout(&self.snapshot.zoom),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label)))
+            .when_some(interaction::zoom_readout(&self.snapshot.zoom,fit_percent),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label)))
     }
     fn history_tools(&self)->gpui::Div {
         let enabled=self.snapshot.preview.is_some();
@@ -142,12 +142,20 @@ impl Workbench {
             .child(action_button("reset-photo","重置全部",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone()))
     }
     /// Own row for the canvas tools, used only when the window is too narrow to put them in the top bar.
-    fn canvas_header(&self)->impl IntoElement + use<> {
+    fn canvas_header(&self,fit_percent:Option<f32>)->impl IntoElement + use<> {
         div().h(px(theme::CANVAS_HEADER_HEIGHT)).flex_shrink_0().w_full().flex().items_center().justify_between().px(px(16.))
             .gap(px(8.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
-            .child(self.zoom_tools()).child(self.history_tools())
+            .child(self.zoom_tools(fit_percent)).child(self.history_tools())
     }
 
+    /// What 适合 works out to right now (e.g. 63%), using the same layout math as the canvas.
+    fn fit_zoom_percent(&self,window:&Window)->Option<f32>{
+        if self.snapshot.preview.is_none(){return None;}
+        let (width,height)=self.snapshot.image_size?;
+        let viewport=window.viewport_size();
+        let fitted=display_size(width,height,ZoomMode::Fit,window.scale_factor(),f32::from(viewport.width),f32::from(viewport.height),self.chrome_space(window)).0;
+        Some(interaction::effective_zoom_percent(width,&ZoomMode::Fit,window.scale_factor(),fitted))
+    }
     fn canvas_area(&self,window:&Window,cx:&mut Context<Self>,pending:Option<PendingZoom>)->impl IntoElement + use<> {
         let mut area=div().id("photo-area").relative().flex().flex_col().flex_1().min_w_0().min_h_0().bg(theme::canvas());
         let mut viewport=div().id("preview-pan").flex().flex_1().min_w_0().min_h_0().overflow_scroll().track_scroll(&self.preview_scroll).p(px(theme::PREVIEW_PADDING));
@@ -629,9 +637,10 @@ impl Render for Workbench {
         let pending=self.pending_zoom.take();
         let merged=toolbar_merged(window);
         let body=self.canvas_area(window,cx,pending);let inspector=self.inspector(cx);
-        let header=(!merged).then(||self.canvas_header());
+        let fit_percent=self.fit_zoom_percent(window);
+        let header=(!merged).then(||self.canvas_header(fit_percent));
         div().id("chromora-workbench").track_focus(&self.focus).size_full().flex().flex_col().font_family("Microsoft YaHei UI").text_size(px(13.)).text_color(theme::text()).bg(theme::shell())
-            .child(self.top_bar(merged)).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
+            .child(self.top_bar(merged,fit_percent)).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
                 .child(div().flex().flex_1().min_h_0().min_w_0().flex_col().children(header).child(body).child(self.filmstrip(cx))).child(inspector))
             .on_drop(cx.listener(|this,paths:&ExternalPaths,w,cx|{this.dispatch(AppAction::ImportPaths(paths.paths().to_vec()),w,cx);}))
             .on_key_down(cx.listener(|this,event:&gpui::KeyDownEvent,w,cx|{
