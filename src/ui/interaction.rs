@@ -25,6 +25,8 @@ pub struct ChromeSpace {
     pub rail: f32,
     pub inspector: f32,
     pub filmstrip: f32,
+    /// Height of the separate canvas tool row; 0 when its tools sit in the top bar.
+    pub header: f32,
 }
 
 #[derive(Clone, Copy, Debug)]

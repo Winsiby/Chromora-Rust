@@ -21,6 +21,8 @@ pub struct Workbench {
     curve_channel:String,curve_point:usize,curve_dragging:bool,hsl_band:usize,grade_band:usize,
     editing_region:bool,region_start:Option<[f32;2]>,region_draft:Option<SkinRegion>,drag_mode:DragMode,
     slider_drags:RefCell<BTreeMap<String,Rc<Cell<bool>>>>,
+    /// One focus handle per slider, so a clicked slider can take arrow keys.
+    slider_focus:RefCell<BTreeMap<String,FocusHandle>>,
     tools:ToolState,
     sampled_pixel:Option<PixelSample>,
     show_rail:bool, show_inspector:bool, show_filmstrip:bool,
@@ -36,7 +38,7 @@ impl Workbench {
     pub fn new(snapshot:AppSnapshot,on_action:ActionHandler,cx:&mut Context<Self>)->Self{
         Self{snapshot,on_action,focus:cx.focus_handle(),curve_channel:"rgb".into(),curve_point:0,curve_dragging:false,
             hsl_band:0,grade_band:0,editing_region:false,region_start:None,region_draft:None,drag_mode:DragMode::None,
-            slider_drags:RefCell::new(BTreeMap::new()),tools:ToolState::default(),sampled_pixel:None,
+            slider_drags:RefCell::new(BTreeMap::new()),slider_focus:RefCell::new(BTreeMap::new()),tools:ToolState::default(),sampled_pixel:None,
             show_rail:true,show_inspector:true,show_filmstrip:true,
             preview_scroll:ScrollHandle::new(),filmstrip_scroll:ScrollHandle::new(),pending_zoom:None,
             swatch_cache:RefCell::new(BTreeMap::new()),defer_fit:Cell::new(false),shown_fit:Cell::new(None)}
@@ -69,7 +71,7 @@ impl Workbench {
         let handler=self.on_action.clone();window.defer(cx,move|window,app|handler(action,window,app));
     }
     fn enabled(&self)->bool{self.snapshot.image_size.is_some()&&!self.snapshot.busy}
-    fn top_bar(&self)->impl IntoElement + use<> {
+    fn top_bar(&self,merged:bool)->impl IntoElement + use<> {
         let busy=self.snapshot.busy;let available=self.snapshot.image_size.is_some();
         div().h(px(theme::TOP_BAR_HEIGHT)).w_full().flex_shrink_0().flex().items_center().justify_between()
             .px(px(18.)).gap(px(12.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
@@ -81,6 +83,10 @@ impl Workbench {
                 .child(action_button("open-images","导入照片",!busy,false,AppAction::OpenImage,self.on_action.clone()))
                 .child(action_button("open-folder","导入文件夹",!busy,false,AppAction::OpenFolder,self.on_action.clone()))
                 .child(action_button("open-project","打开工程",!busy,false,AppAction::OpenProject,self.on_action.clone())))
+            // On wide windows the canvas tools join the top bar, which gives the photo a whole extra row.
+            .when(merged,|bar|bar.child(div().flex().flex_shrink_0().items_center().gap(px(14.))
+                .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(theme::edge()))
+                .child(self.zoom_tools()).child(self.history_tools())))
             .child(div().flex().flex_1().min_w_0().items_center().justify_end().gap(px(10.))
                 .child(div().max_w(px(200.)).min_w_0().flex().flex_col().gap(px(3.)).text_size(px(11.)).text_color(theme::muted())
                     .child(div().truncate().text_color(theme::text()).child(self.snapshot.project_name.clone()))
@@ -115,31 +121,38 @@ impl Workbench {
         }))).into_any_element()
     }
 
-    fn canvas_header(&self)->impl IntoElement + use<> {
+    fn zoom_tools(&self)->gpui::Div {
         let enabled=self.snapshot.preview.is_some();
         let (fit,actual,double)=interaction::zoom_button_flags(&self.snapshot.zoom);
+        div().flex().items_center().gap(px(3.)).min_w_0()
+            .child(action_button("zoom-fit","适合",enabled,fit,AppAction::SetZoom(ZoomMode::Fit),self.on_action.clone()))
+            .child(action_button("zoom-100","100%",enabled,actual,AppAction::SetZoom(ZoomMode::Actual),self.on_action.clone()))
+            .child(action_button("zoom-200","200%",enabled,double,AppAction::SetZoom(ZoomMode::Percent(200.)),self.on_action.clone()))
+            .when_some(interaction::zoom_readout(&self.snapshot.zoom),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label)))
+    }
+    fn history_tools(&self)->gpui::Div {
+        let enabled=self.snapshot.preview.is_some();
+        div().flex().items_center().gap(px(6.))
+            .child(action_button("undo","撤销",self.snapshot.can_undo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Undo,self.on_action.clone()))
+            .child(action_button("redo","重做",self.snapshot.can_redo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Redo,self.on_action.clone()))
+            .child(action_button("compare","分屏对比",enabled,self.snapshot.compare,AppAction::ToggleCompare,self.on_action.clone()))
+            // A divider keeps the destructive reset apart from the frequent compare toggle.
+            // Reset is a single undo step, so Ctrl+Z restores a mis-click.
+            .child(div().w(px(1.)).h(px(20.)).mx(px(6.)).flex_shrink_0().bg(theme::edge()))
+            .child(action_button("reset-photo","重置全部",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone()))
+    }
+    /// Own row for the canvas tools, used only when the window is too narrow to put them in the top bar.
+    fn canvas_header(&self)->impl IntoElement + use<> {
         div().h(px(theme::CANVAS_HEADER_HEIGHT)).flex_shrink_0().w_full().flex().items_center().justify_between().px(px(16.))
             .gap(px(8.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
-            .child(div().flex().items_center().gap(px(3.)).min_w_0()
-                .child(action_button("zoom-fit","适合",enabled,fit,AppAction::SetZoom(ZoomMode::Fit),self.on_action.clone()))
-                .child(action_button("zoom-100","100%",enabled,actual,AppAction::SetZoom(ZoomMode::Actual),self.on_action.clone()))
-                .child(action_button("zoom-200","200%",enabled,double,AppAction::SetZoom(ZoomMode::Percent(200.)),self.on_action.clone()))
-                .when_some(interaction::zoom_readout(&self.snapshot.zoom),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label))))
-            .child(div().flex().items_center().gap(px(6.))
-                .child(action_button("undo","撤销",self.snapshot.can_undo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Undo,self.on_action.clone()))
-                .child(action_button("redo","重做",self.snapshot.can_redo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Redo,self.on_action.clone()))
-                .child(action_button("compare","分屏对比",enabled,self.snapshot.compare,AppAction::ToggleCompare,self.on_action.clone()))
-                // A divider keeps the destructive reset apart from the frequent compare toggle.
-                // Reset is a single undo step, so Ctrl+Z restores a mis-click.
-                .child(div().w(px(1.)).h(px(20.)).mx(px(6.)).flex_shrink_0().bg(theme::edge()))
-                .child(action_button("reset-photo","重置全部",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone())))
+            .child(self.zoom_tools()).child(self.history_tools())
     }
 
     fn canvas_area(&self,window:&Window,cx:&mut Context<Self>,pending:Option<PendingZoom>)->impl IntoElement + use<> {
         let mut area=div().id("photo-area").relative().flex().flex_col().flex_1().min_w_0().min_h_0().bg(theme::canvas());
         let mut viewport=div().id("preview-pan").flex().flex_1().min_w_0().min_h_0().overflow_scroll().track_scroll(&self.preview_scroll).p(px(theme::PREVIEW_PADDING));
         if let (Some(preview),Some((width,height)))=(self.snapshot.preview.clone(),self.snapshot.image_size) {
-            let chrome=self.chrome_space();
+            let chrome=self.chrome_space(window);
             let fitted=display_size(width,height,self.snapshot.zoom.clone(),window.scale_factor(),f32::from(window.viewport_size().width),f32::from(window.viewport_size().height),chrome);
             let (w,h)=self.fit_draw_size(fitted,window,cx);
             let content_viewport=self.content_viewport(window);
@@ -202,9 +215,12 @@ impl Workbench {
                     .child(action_button("empty-project","打开工程",!self.snapshot.busy,false,AppAction::OpenProject,self.on_action.clone())))
                 .child(div().mt(px(4.)).text_size(px(11.)).text_color(theme::muted()).child("JPG、PNG、TIFF 与相机 RAW，也可拖入画布")));
         }
-        area=area.child(viewport).child(self.task_status()).child(div().h(px(25.)).flex_shrink_0().flex().items_center().justify_between().gap(px(10.)).px(px(16.)).bg(theme::shell())
-            .child(div().min_w_0().truncate().text_size(px(10.)).text_color(theme::muted()).child(self.sample_text()))
-            .child(div().flex_shrink_0().text_size(px(10.)).text_color(theme::muted()).child("空格查看原图")));
+        // One status row: task state on the left; the pixel readout and peek hint only once a photo is shown.
+        let has_preview=self.snapshot.preview.is_some();
+        area=area.child(viewport).child(self.task_status()
+            .when(has_preview,|row|row
+                .child(div().min_w_0().max_w(px(440.)).truncate().text_size(px(10.)).text_color(theme::muted()).child(self.sample_text()))
+                .child(div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child("空格查看原图"))));
         if let Some(error)=&self.snapshot.error{area=area.child(div().px(px(14.)).py(px(7.)).bg(theme::well()).text_xs().text_color(theme::error()).child(error.clone()));}
         area
     }
@@ -471,8 +487,9 @@ impl Workbench {
         self.shown_fit.set(Some(target));
         target
     }
-    fn chrome_space(&self)->ChromeSpace {
+    fn chrome_space(&self,window:&Window)->ChromeSpace {
         ChromeSpace{
+            header:if toolbar_merged(window){0.}else{theme::CANVAS_HEADER_HEIGHT},
             rail:if self.show_rail{theme::TOOL_RAIL_WIDTH}else{theme::COLLAPSED_STRIP},
             inspector:if self.show_inspector{theme::INSPECTOR_WIDTH}else{theme::COLLAPSED_STRIP},
             filmstrip:if self.show_filmstrip{theme::FILMSTRIP_HEIGHT}else{theme::COLLAPSED_STRIP},
@@ -483,10 +500,10 @@ impl Workbench {
         let measured_w=f32::from(measured.width)-theme::PREVIEW_PADDING*2.;
         let measured_h=f32::from(measured.height)-theme::PREVIEW_PADDING*2.;
         if measured_w>8.&&measured_h>8. {return (measured_w,measured_h);}
-        let chrome=self.chrome_space();
+        let chrome=self.chrome_space(window);
         let viewport=window.viewport_size();
         let w=(f32::from(viewport.width)-chrome.rail-chrome.inspector-theme::PREVIEW_PADDING*2.).max(1.);
-        let h=(f32::from(viewport.height)-theme::TOP_BAR_HEIGHT-theme::CANVAS_HEADER_HEIGHT-chrome.filmstrip-53.-theme::PREVIEW_PADDING*2.).max(1.);
+        let h=(f32::from(viewport.height)-theme::TOP_BAR_HEIGHT-chrome.header-chrome.filmstrip-theme::STATUS_BAR_HEIGHT-theme::PREVIEW_PADDING*2.).max(1.);
         (w,h)
     }
     fn zoom_with_wheel(&mut self,event:&gpui::ScrollWheelEvent,window:&mut Window,cx:&mut Context<Self>) {
@@ -497,7 +514,7 @@ impl Workbench {
             gpui::ScrollDelta::Pixels(delta)=>f32::from(delta.y)/f32::from(window.line_height()).max(1.),
         };
         if !lines.is_finite()||lines==0.{return;}
-        let chrome=self.chrome_space();
+        let chrome=self.chrome_space(window);
         let viewport=window.viewport_size();
         let fitted=display_size(width,height,ZoomMode::Fit,window.scale_factor(),f32::from(viewport.width),f32::from(viewport.height),chrome).0;
         let current=interaction::effective_zoom_percent(width,&self.snapshot.zoom,window.scale_factor(),fitted);
@@ -594,10 +611,12 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement {
         let pending=self.pending_zoom.take();
+        let merged=toolbar_merged(window);
         let body=self.canvas_area(window,cx,pending);let inspector=self.inspector(cx);
+        let header=(!merged).then(||self.canvas_header());
         div().id("chromora-workbench").track_focus(&self.focus).size_full().flex().flex_col().font_family("Microsoft YaHei UI").text_size(px(13.)).text_color(theme::text()).bg(theme::shell())
-            .child(self.top_bar()).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
-                .child(div().flex().flex_1().min_h_0().min_w_0().flex_col().child(self.canvas_header()).child(body).child(self.filmstrip(cx))).child(inspector))
+            .child(self.top_bar(merged)).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
+                .child(div().flex().flex_1().min_h_0().min_w_0().flex_col().children(header).child(body).child(self.filmstrip(cx))).child(inspector))
             .on_drop(cx.listener(|this,paths:&ExternalPaths,w,cx|{this.dispatch(AppAction::ImportPaths(paths.paths().to_vec()),w,cx);}))
             .on_key_down(cx.listener(|this,event:&gpui::KeyDownEvent,w,cx|{
                 let key=event.keystroke.key.to_ascii_lowercase();
@@ -713,11 +732,13 @@ fn move_curve_point(points:&mut [[f32;2]],index:usize,position:[f32;2]){
     }
     points[index][1]=position[1].clamp(0.,1.);
 }
+/// Whether the window is wide enough to carry the canvas tools in the top bar.
+fn toolbar_merged(window:&Window)->bool{f32::from(window.viewport_size().width)>=theme::MERGED_TOOLBAR_MIN_WIDTH}
 fn preview_logical_size(width:u32,height:u32,zoom:ZoomMode,dpi:f32)->Option<(f32,f32)>{let factor=match zoom{ZoomMode::Fit=>return None,ZoomMode::Actual=>1.,ZoomMode::Percent(p)=>p/100.};Some((width as f32*factor/dpi.max(1.),height as f32*factor/dpi.max(1.)))}
 fn display_size(width:u32,height:u32,zoom:ZoomMode,dpi:f32,viewport_width:f32,viewport_height:f32,chrome:ChromeSpace)->(f32,f32){
     if let Some(size)=preview_logical_size(width,height,zoom,dpi){return size;}
     let available_w=(viewport_width-chrome.rail-chrome.inspector-theme::PREVIEW_PADDING*2.).max(1.);
-    let available_h=(viewport_height-theme::TOP_BAR_HEIGHT-chrome.filmstrip-theme::CANVAS_HEADER_HEIGHT-96.).max(1.);
+    let available_h=(viewport_height-theme::TOP_BAR_HEIGHT-chrome.header-chrome.filmstrip-theme::STATUS_BAR_HEIGHT-theme::PREVIEW_PADDING*2.).max(1.);
     let scale=(available_w/width.max(1) as f32).min(available_h/height.max(1) as f32);
     (width as f32*scale,height as f32*scale)
 }
@@ -742,11 +763,18 @@ fn swatch(colors:Vec<[u8;3]>)->gpui::Div {
     use super::*;
     #[test]fn fixed_zoom_preserves_device_pixel_size_across_windows_dpi(){for dpi in [1.,1.25,1.5,2.]{let(w,h)=preview_logical_size(1600,1000,ZoomMode::Actual,dpi).unwrap();assert!((w*dpi-1600.).abs()<0.01);assert!((h*dpi-1000.).abs()<0.01);}}
     #[test]fn fit_grows_when_chrome_collapses(){
-        let full=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT};
-        let slim=ChromeSpace{rail:theme::COLLAPSED_STRIP,inspector:theme::COLLAPSED_STRIP,filmstrip:theme::COLLAPSED_STRIP};
+        let full=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT,header:theme::CANVAS_HEADER_HEIGHT};
+        let slim=ChromeSpace{rail:theme::COLLAPSED_STRIP,inspector:theme::COLLAPSED_STRIP,filmstrip:theme::COLLAPSED_STRIP,header:0.};
         let open=display_size(4000,3000,ZoomMode::Fit,1.,1024.,650.,full);
         let collapsed=display_size(4000,3000,ZoomMode::Fit,1.,1024.,650.,slim);
         assert!(collapsed.0>open.0&&collapsed.1>open.1);
+    }
+    #[test]fn merged_toolbar_gives_the_photo_the_header_row(){
+        let split=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT,header:theme::CANVAS_HEADER_HEIGHT};
+        let merged=ChromeSpace{header:0.,..split};
+        let a=display_size(3000,4000,ZoomMode::Fit,1.,1600.,900.,split);
+        let b=display_size(3000,4000,ZoomMode::Fit,1.,1600.,900.,merged);
+        assert!((b.1-a.1-theme::CANVAS_HEADER_HEIGHT).abs()<0.01,"{a:?} {b:?}");
     }
     #[test]fn filmstrip_count_reads_as_position_not_padded_counter(){
         assert_eq!(filmstrip_count_label(0,1),"1 张");

@@ -4,6 +4,9 @@ use chromora::core::{GeometrySettings, LocalAdjustments, LocalMask, MaskShape, N
 use crate::ui::inline_input::InlineInput;
 use crate::app::InputTarget;
 
+/// Fixed name column, so every slider in a group starts and ends at the same x.
+const CONTROL_LABEL_WIDTH:f32=74.;
+
 #[derive(Default)]
 pub(super) struct ToolState {
     pub groups:BTreeMap<&'static str,bool>,
@@ -114,9 +117,10 @@ impl Workbench {
         let origin=if min<0. && max>0.{-min/(max-min)}else{0.};
         let drag=slider_drag_flag(&self.slider_drags,&id);if !enabled{drag.set(false);}
         let bounds=Rc::new(Cell::new(Bounds::<Pixels>::default()));let measure=bounds.clone();let down=bounds.clone();let movement=bounds.clone();
-        let target_down=target.clone();let target_move=target.clone();let drag_down=drag.clone();let drag_move=drag.clone();let drag_up=drag.clone();
+        let target_down=target.clone();let target_move=target.clone();let drag_down=drag.clone();let drag_move=drag.clone();let drag_up=drag.clone();let key_target=target.clone();
+        let focus=self.slider_focus.borrow_mut().entry(id.clone()).or_insert_with(||cx.focus_handle()).clone();let focus_down=focus.clone();
         let nested=self.snapshot.crop_editing;
-        let mut track=div().id(SharedString::from(format!("slider-{id}"))).relative().h(px(18.)).w_full()
+        let mut track=div().id(SharedString::from(format!("slider-{id}"))).relative().h(px(18.)).flex_1().min_w_0().rounded(px(3.)).track_focus(&focus).focus(|style|style.bg(theme::well()))
             .child(canvas(move|b,_,_|{measure.set(b);},move|b,_,window:&mut Window,_|{
                 let width=f32::from(b.size.width).max(0.);
                 let left=b.origin.x;let center=b.origin.y+b.size.height/2.;
@@ -130,35 +134,38 @@ impl Workbench {
                     if enabled{theme::text()}else{theme::faint()}).corner_radii(px(4.)));
             }).absolute().size_full());
         if enabled{track=track.cursor_ew_resize()
-            .on_mouse_down(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseDownEvent,w,cx|{if !this.commit_pending_input(w,cx){return;}drag_down.set(true);if !nested{this.dispatch(AppAction::BeginEdit,w,cx);}let v=slider_value(e.position,down.get(),min,max,step);this.dispatch(this.action_for_value(&target_down,v),w,cx);}))
+            .on_mouse_down(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseDownEvent,w,cx|{if !this.commit_pending_input(w,cx){return;}w.focus(&focus_down);drag_down.set(true);if !nested{this.dispatch(AppAction::BeginEdit,w,cx);}let v=slider_value(e.position,down.get(),min,max,step);this.dispatch(this.action_for_value(&target_down,v),w,cx);}))
             .on_mouse_move(cx.listener(move|this,e:&gpui::MouseMoveEvent,w,cx|{if drag_move.get()&&e.dragging(){let v=slider_value(e.position,movement.get(),min,max,step);this.dispatch(this.action_for_value(&target_move,v),w,cx);}}))
             .on_mouse_up(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag_up.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}))
-            .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}));}
-        let label_target=target.clone();let reset_target=target.clone();let minus_target=target.clone();let plus_target=target.clone();let input_target=target;
+            .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}))
+            // Replaces the old −/+ buttons: once a slider is clicked, arrow keys step it (Shift ×10).
+            // Esc hands focus back to the workbench, so the arrows switch photos again.
+            .on_key_down(cx.listener(move|this,e:&gpui::KeyDownEvent,w,cx|{
+                let m=&e.keystroke.modifiers;if m.control||m.alt||m.platform{return;}
+                let delta=match e.keystroke.key.as_str(){"left"|"down"=>-1.,"right"|"up"=>1.,"escape"=>{w.focus(&this.focus);return;},_=>return};
+                cx.stop_propagation();
+                this.dispatch(AppAction::StepControl(key_target.clone(),delta*step*if m.shift{10.}else{1.}),w,cx);
+            }));}
+        let label_target=target.clone();let reset_target=target.clone();let input_target=target;
         let modified=enabled&&(value-default.clamp(min,max)).abs()>step*0.5;
         let reset_click=cx.listener(move|this,_:&gpui::ClickEvent,w,cx|{if enabled{this.dispatch(this.action_for_value(&reset_target,default),w,cx);}});
         let input_id=id.clone();let display=if step<1.{format!("{value:.2}")}else{format!("{value:.0}")};let input_text=display.clone();
-        let number=if let Some((key,input))=&self.tools.input{if *key==id{div().w(px(64.)).child(input.clone()).into_any_element()}else{number_label(&id,display,enabled,cx.listener(move|this,_,w,cx|{this.start_input(input_id.clone(),input_target.clone(),input_text.clone(),Some((min,max,step)),w,cx);})).into_any_element()}}
+        let number=if let Some((key,input))=&self.tools.input{if *key==id{div().w(px(56.)).flex_shrink_0().child(input.clone()).into_any_element()}else{number_label(&id,display,enabled,cx.listener(move|this,_,w,cx|{this.start_input(input_id.clone(),input_target.clone(),input_text.clone(),Some((min,max,step)),w,cx);})).into_any_element()}}
             else{number_label(&id,display,enabled,cx.listener(move|this,_,w,cx|{this.start_input(input_id.clone(),input_target.clone(),input_text.clone(),Some((min,max,step)),w,cx);})).into_any_element()};
-        div().flex().flex_col().gap(px(1.))
-            .child(div().flex().items_center().justify_between().min_h(px(26.)).gap(px(6.))
-                .child(div().id(SharedString::from(format!("label-{id}"))).flex_1().min_w_0().truncate().text_size(px(12.)).text_color(if enabled{theme::text()}else{theme::faint()}).child(label.to_owned())
-                    .on_mouse_down(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseDownEvent,w,cx|{if enabled&&e.click_count==2{this.dispatch(this.action_for_value(&label_target,default),w,cx);}})))
-                .child(div().flex().flex_shrink_0().items_center().gap(px(2.))
-                    .child(div().id(SharedString::from(format!("minus-{id}"))).w(px(20.)).h(px(24.)).flex().items_center().justify_center().rounded(px(4.))
-                        .text_size(px(12.)).text_color(if enabled{theme::muted()}else{theme::faint()}).when(enabled,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated())))
-                        .child("−").on_click(cx.listener(move|this,_,w,cx|{if enabled{this.dispatch(AppAction::StepControl(minus_target.clone(),-step),w,cx);}})))
-                    .child(number)
-                    .child(div().id(SharedString::from(format!("plus-{id}"))).w(px(20.)).h(px(24.)).flex().items_center().justify_center().rounded(px(4.))
-                        .text_size(px(12.)).text_color(if enabled{theme::muted()}else{theme::faint()}).when(enabled,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated())))
-                        .child("+").on_click(cx.listener(move|this,_,w,cx|{if enabled{this.dispatch(AppAction::StepControl(plus_target.clone(),step),w,cx);}})))
-                    // The reset slot keeps its width so rows do not shift; the arrow only shows once
-                    // the value differs from its default, which also marks the row as changed.
-                    .child(div().id(SharedString::from(format!("reset-{id}"))).w(px(22.)).h(px(24.)).flex().items_center().justify_center().rounded(px(4.))
-                        .text_size(px(13.)).text_color(theme::muted())
-                        .when(modified,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated()).text_color(theme::text()))
-                            .child("↺").on_click(reset_click)))))
-            .child(track).into_any_element()
+        // One row per control (name | slider | value | reset): about half the old two-row height,
+        // so the whole 基础调色 group fits on screen without scrolling.
+        div().flex().items_center().gap(px(6.)).min_h(px(28.))
+            .child(div().id(SharedString::from(format!("label-{id}"))).w(px(CONTROL_LABEL_WIDTH)).flex_shrink_0().truncate().text_size(px(12.)).text_color(if enabled{theme::text()}else{theme::faint()}).child(label.to_owned())
+                .on_mouse_down(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseDownEvent,w,cx|{if enabled&&e.click_count==2{this.dispatch(this.action_for_value(&label_target,default),w,cx);}})))
+            .child(track)
+            .child(number)
+            // The reset slot keeps its width so rows do not shift; the arrow only shows once
+            // the value differs from its default, which also marks the row as changed.
+            .child(div().id(SharedString::from(format!("reset-{id}"))).w(px(22.)).h(px(24.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
+                .text_size(px(13.)).text_color(theme::muted())
+                .when(modified,|button|button.cursor_pointer().hover(|style|style.bg(theme::elevated()).text_color(theme::text()))
+                    .child("↺").on_click(reset_click)))
+            .into_any_element()
     }
     pub(super) fn crop_editor(&self,cx:&mut Context<Self>)->AnyElement{
         let active=self.snapshot.crop_editing;let mut body=div().flex().flex_col().gap(px(12.)).child(section_title("构图"));
@@ -262,7 +269,7 @@ impl Workbench {
 }
 
 fn number_label(id:&str,text:String,enabled:bool,listener:impl Fn(&gpui::ClickEvent,&mut Window,&mut App)+'static)->gpui::Stateful<gpui::Div>{
-    let label=div().id(SharedString::from(format!("number-{id}"))).w(px(64.)).h(px(24.)).flex().items_center().justify_center()
+    let label=div().id(SharedString::from(format!("number-{id}"))).w(px(56.)).h(px(24.)).flex_shrink_0().flex().items_center().justify_center()
         .px(px(5.)).rounded(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if enabled{theme::text()}else{theme::faint()})
         .bg(theme::well()).border_1().border_color(if enabled{theme::edge()}else{gpui::Rgba{a:0.5,..theme::edge()}}).child(text);
     if enabled{label.cursor_text().hover(|style|style.bg(theme::hover()).border_color(theme::accent())).on_click(listener)}else{label}

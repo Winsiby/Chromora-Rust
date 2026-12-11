@@ -54,3 +54,7 @@ pub const TOP_BAR_HEIGHT: f32 = 62.0;
 pub const FILMSTRIP_HEIGHT: f32 = 112.0;
 pub const CANVAS_HEADER_HEIGHT:f32=48.;
 pub const PREVIEW_PADDING:f32=24.;
+/// One-line status bar under the canvas: task state, pixel readout and the peek hint.
+pub const STATUS_BAR_HEIGHT:f32=32.;
+/// From this logical window width the canvas tools sit in the top bar instead of their own row.
+pub const MERGED_TOOLBAR_MIN_WIDTH:f32=1360.;
