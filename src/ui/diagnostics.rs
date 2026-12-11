@@ -36,7 +36,7 @@ impl Workbench {
     pub(super) fn task_status(&self) -> gpui::Div {
         let indicator=if self.snapshot.error.is_some(){theme::error()}
             else if self.snapshot.busy||self.snapshot.rendering{theme::accent()}else{theme::faint()};
-        let mut row=div().flex_shrink_0().flex().items_center().gap(px(9.)).px(px(16.)).py(px(6.))
+        let mut row=div().flex_shrink_0().flex().items_center().gap(px(9.)).h(px(theme::STATUS_BAR_HEIGHT)).px(px(16.))
             .border_t_1().border_color(theme::edge()).bg(theme::shell()).text_size(px(11.)).text_color(theme::muted())
             .child(div().w(px(5.)).h(px(5.)).flex_shrink_0().rounded(px(3.)).bg(indicator));
         let mut text=self.snapshot.status.clone();

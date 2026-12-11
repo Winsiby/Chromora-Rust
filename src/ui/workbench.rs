@@ -21,6 +21,8 @@ pub struct Workbench {
     curve_channel:String,curve_point:usize,curve_dragging:bool,hsl_band:usize,grade_band:usize,
     editing_region:bool,region_start:Option<[f32;2]>,region_draft:Option<SkinRegion>,drag_mode:DragMode,
     slider_drags:RefCell<BTreeMap<String,Rc<Cell<bool>>>>,
+    /// One focus handle per slider, so a clicked slider can take arrow keys.
+    slider_focus:RefCell<BTreeMap<String,FocusHandle>>,
     tools:ToolState,
     sampled_pixel:Option<PixelSample>,
     show_rail:bool, show_inspector:bool, show_filmstrip:bool,
@@ -36,7 +38,7 @@ impl Workbench {
     pub fn new(snapshot:AppSnapshot,on_action:ActionHandler,cx:&mut Context<Self>)->Self{
         Self{snapshot,on_action,focus:cx.focus_handle(),curve_channel:"rgb".into(),curve_point:0,curve_dragging:false,
             hsl_band:0,grade_band:0,editing_region:false,region_start:None,region_draft:None,drag_mode:DragMode::None,
-            slider_drags:RefCell::new(BTreeMap::new()),tools:ToolState::default(),sampled_pixel:None,
+            slider_drags:RefCell::new(BTreeMap::new()),slider_focus:RefCell::new(BTreeMap::new()),tools:ToolState::default(),sampled_pixel:None,
             show_rail:true,show_inspector:true,show_filmstrip:true,
             preview_scroll:ScrollHandle::new(),filmstrip_scroll:ScrollHandle::new(),pending_zoom:None,
             swatch_cache:RefCell::new(BTreeMap::new()),defer_fit:Cell::new(false),shown_fit:Cell::new(None)}
@@ -69,23 +71,26 @@ impl Workbench {
         let handler=self.on_action.clone();window.defer(cx,move|window,app|handler(action,window,app));
     }
     fn enabled(&self)->bool{self.snapshot.image_size.is_some()&&!self.snapshot.busy}
-    fn top_bar(&self)->impl IntoElement + use<> {
+    fn top_bar(&self,merged:bool)->impl IntoElement + use<> {
         let busy=self.snapshot.busy;let available=self.snapshot.image_size.is_some();
         div().h(px(theme::TOP_BAR_HEIGHT)).w_full().flex_shrink_0().flex().items_center().justify_between()
             .px(px(18.)).gap(px(12.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
             .child(div().flex().flex_shrink_0().items_center().gap(px(10.))
                 .child(div().w(px(34.)).h(px(34.)).rounded(px(8.)).overflow_hidden().bg(theme::well())
                     .child(img(ImageSource::Image(branding_icon())).size_full().object_fit(ObjectFit::Contain)))
-                .child(div().flex().flex_col().gap(px(1.)).mr(px(16.))
-                    .child(div().font_family("Segoe UI").text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Chromora"))
-                    .child(div().text_size(px(10.)).text_color(theme::muted()).child("照片工作台")))
+                .child(div().mr(px(16.))
+                    .child(div().font_family("Segoe UI").text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Chromora")))
                 .child(action_button("open-images","导入照片",!busy,false,AppAction::OpenImage,self.on_action.clone()))
-                .child(action_button("open-folder","文件夹",!busy,false,AppAction::OpenFolder,self.on_action.clone()))
+                .child(action_button("open-folder","导入文件夹",!busy,false,AppAction::OpenFolder,self.on_action.clone()))
                 .child(action_button("open-project","打开工程",!busy,false,AppAction::OpenProject,self.on_action.clone())))
+            // On wide windows the canvas tools join the top bar, which gives the photo a whole extra row.
+            .when(merged,|bar|bar.child(div().flex().flex_shrink_0().items_center().gap(px(14.))
+                .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(theme::edge()))
+                .child(self.zoom_tools()).child(self.history_tools())))
             .child(div().flex().flex_1().min_w_0().items_center().justify_end().gap(px(10.))
                 .child(div().max_w(px(200.)).min_w_0().flex().flex_col().gap(px(3.)).text_size(px(11.)).text_color(theme::muted())
                     .child(div().truncate().text_color(theme::text()).child(self.snapshot.project_name.clone()))
-                    .child(div().truncate().child(self.snapshot.image_name.clone().unwrap_or_else(||"照片工作台".into()))))
+                    .when_some(self.snapshot.image_name.clone(),|d,name|d.child(div().truncate().child(name))))
                 .when(self.snapshot.dirty,|d|d.child(div().flex().flex_shrink_0().items_center().gap(px(5.))
                     .child(div().w(px(5.)).h(px(5.)).rounded(px(3.)).bg(theme::accent()))
                     .child(div().text_size(px(10.)).text_color(theme::muted()).child("未保存"))))
@@ -95,7 +100,7 @@ impl Workbench {
 
     fn tool_rail(&self,cx:&mut Context<Self>)->AnyElement {
         if !self.show_rail {
-            return self.restore_strip("restore-rail","工具",true,cx);
+            return self.restore_strip("restore-rail",true,cx);
         }
         let mut rail=div().w(px(theme::TOOL_RAIL_WIDTH)).h_full().flex_shrink_0().flex().flex_col().items_center().gap(px(5.)).py(px(15.))
             .bg(theme::shell()).border_r_1().border_color(theme::edge());
@@ -111,33 +116,43 @@ impl Workbench {
                 .on_click(move|_,w,cx|click(AppAction::SetPanel(id),w,cx))
                 .on_key_down(move|event,w,cx|{if !event.is_held&&matches!(event.keystroke.key.as_str(),"enter"|"return"|"space"|" "){cx.stop_propagation();keyboard(AppAction::SetPanel(id),w,cx);}}));
         }
-        rail.child(div().flex_1()).child(self.chrome_button("collapse-rail","收起",cx.listener(|this,_,window,cx|{
+        rail.child(div().flex_1()).child(self.chrome_icon_button("collapse-rail",Chevron::Left,cx.listener(|this,_,window,cx|{
             window.focus(&this.focus);this.show_rail=false;this.defer_fit.set(true);cx.notify();
         }))).into_any_element()
     }
 
-    fn canvas_header(&self)->impl IntoElement + use<> {
+    fn zoom_tools(&self)->gpui::Div {
         let enabled=self.snapshot.preview.is_some();
         let (fit,actual,double)=interaction::zoom_button_flags(&self.snapshot.zoom);
+        div().flex().items_center().gap(px(3.)).min_w_0()
+            .child(action_button("zoom-fit","适合",enabled,fit,AppAction::SetZoom(ZoomMode::Fit),self.on_action.clone()))
+            .child(action_button("zoom-100","100%",enabled,actual,AppAction::SetZoom(ZoomMode::Actual),self.on_action.clone()))
+            .child(action_button("zoom-200","200%",enabled,double,AppAction::SetZoom(ZoomMode::Percent(200.)),self.on_action.clone()))
+            .when_some(interaction::zoom_readout(&self.snapshot.zoom),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label)))
+    }
+    fn history_tools(&self)->gpui::Div {
+        let enabled=self.snapshot.preview.is_some();
+        div().flex().items_center().gap(px(6.))
+            .child(action_button("undo","撤销",self.snapshot.can_undo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Undo,self.on_action.clone()))
+            .child(action_button("redo","重做",self.snapshot.can_redo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Redo,self.on_action.clone()))
+            .child(action_button("compare","分屏对比",enabled,self.snapshot.compare,AppAction::ToggleCompare,self.on_action.clone()))
+            // A divider keeps the destructive reset apart from the frequent compare toggle.
+            // Reset is a single undo step, so Ctrl+Z restores a mis-click.
+            .child(div().w(px(1.)).h(px(20.)).mx(px(6.)).flex_shrink_0().bg(theme::edge()))
+            .child(action_button("reset-photo","重置全部",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone()))
+    }
+    /// Own row for the canvas tools, used only when the window is too narrow to put them in the top bar.
+    fn canvas_header(&self)->impl IntoElement + use<> {
         div().h(px(theme::CANVAS_HEADER_HEIGHT)).flex_shrink_0().w_full().flex().items_center().justify_between().px(px(16.))
             .gap(px(8.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
-            .child(div().flex().items_center().gap(px(3.)).min_w_0()
-                .child(action_button("zoom-fit","适合",enabled,fit,AppAction::SetZoom(ZoomMode::Fit),self.on_action.clone()))
-                .child(action_button("zoom-100","100%",enabled,actual,AppAction::SetZoom(ZoomMode::Actual),self.on_action.clone()))
-                .child(action_button("zoom-200","200%",enabled,double,AppAction::SetZoom(ZoomMode::Percent(200.)),self.on_action.clone()))
-                .when_some(interaction::zoom_readout(&self.snapshot.zoom),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label))))
-            .child(div().flex().items_center().gap(px(6.))
-                .child(action_button("undo","撤销",self.snapshot.can_undo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Undo,self.on_action.clone()))
-                .child(action_button("redo","重做",self.snapshot.can_redo&&!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::Redo,self.on_action.clone()))
-                .child(action_button("compare","分屏对比",enabled,self.snapshot.compare,AppAction::ToggleCompare,self.on_action.clone()))
-                .child(action_button("reset-photo","重置",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone())))
+            .child(self.zoom_tools()).child(self.history_tools())
     }
 
     fn canvas_area(&self,window:&Window,cx:&mut Context<Self>,pending:Option<PendingZoom>)->impl IntoElement + use<> {
         let mut area=div().id("photo-area").relative().flex().flex_col().flex_1().min_w_0().min_h_0().bg(theme::canvas());
         let mut viewport=div().id("preview-pan").flex().flex_1().min_w_0().min_h_0().overflow_scroll().track_scroll(&self.preview_scroll).p(px(theme::PREVIEW_PADDING));
         if let (Some(preview),Some((width,height)))=(self.snapshot.preview.clone(),self.snapshot.image_size) {
-            let chrome=self.chrome_space();
+            let chrome=self.chrome_space(window);
             let fitted=display_size(width,height,self.snapshot.zoom.clone(),window.scale_factor(),f32::from(window.viewport_size().width),f32::from(window.viewport_size().height),chrome);
             let (w,h)=self.fit_draw_size(fitted,window,cx);
             let content_viewport=self.content_viewport(window);
@@ -200,21 +215,29 @@ impl Workbench {
                     .child(action_button("empty-project","打开工程",!self.snapshot.busy,false,AppAction::OpenProject,self.on_action.clone())))
                 .child(div().mt(px(4.)).text_size(px(11.)).text_color(theme::muted()).child("JPG、PNG、TIFF 与相机 RAW，也可拖入画布")));
         }
-        area=area.child(viewport).child(self.task_status()).child(div().h(px(25.)).flex_shrink_0().flex().items_center().justify_between().gap(px(10.)).px(px(16.)).bg(theme::shell())
-            .child(div().min_w_0().truncate().text_size(px(10.)).text_color(theme::muted()).child(self.sample_text()))
-            .child(div().flex_shrink_0().text_size(px(10.)).text_color(theme::muted()).child("空格查看原图")));
+        // One status row: task state on the left; the pixel readout and peek hint only once a photo is shown.
+        let has_preview=self.snapshot.preview.is_some();
+        area=area.child(viewport).child(self.task_status()
+            .when(has_preview,|row|row
+                .child(div().min_w_0().max_w(px(440.)).truncate().text_size(px(10.)).text_color(theme::muted()).child(self.sample_text()))
+                .child(div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child("空格查看原图"))));
         if let Some(error)=&self.snapshot.error{area=area.child(div().px(px(14.)).py(px(7.)).bg(theme::well()).text_xs().text_color(theme::error()).child(error.clone()));}
         area
     }
     fn filmstrip(&self,cx:&mut Context<Self>)->AnyElement {
         if !self.show_filmstrip {
-            return self.restore_bar("restore-filmstrip","显示照片条",cx);
+            return self.restore_bar("restore-filmstrip",cx);
+        }
+        if self.snapshot.photos.is_empty() {
+            // Nothing to show yet: a thin bar instead of an empty 112 px strip.
+            return div().id("filmstrip-empty").h(px(theme::COLLAPSED_STRIP)).flex_shrink_0().w_full().flex().items_center().px(px(16.))
+                .bg(theme::shell()).border_t_1().border_color(theme::edge())
+                .text_size(px(11.)).text_color(theme::muted()).child("尚未导入照片").into_any_element();
         }
         div().h(px(theme::FILMSTRIP_HEIGHT)).flex_shrink_0().w_full().flex().items_center().gap(px(12.)).px(px(16.)).bg(theme::shell()).border_t_1().border_color(theme::edge())
-            .child(div().w(px(42.)).flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
-                .child(div().text_size(px(11.)).text_color(theme::muted()).child("照片"))
-                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(format!("{:02}",self.snapshot.photos.len())))
-                .child(self.chrome_button("collapse-filmstrip","收起",cx.listener(|this,_,window,cx|{
+            .child(div().w(px(42.)).flex_shrink_0().flex().flex_col().items_center().gap(px(6.))
+                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(filmstrip_count_label(self.snapshot.current_index,self.snapshot.photos.len())))
+                .child(self.chrome_icon_button("collapse-filmstrip",Chevron::Down,cx.listener(|this,_,window,cx|{
                     window.focus(&this.focus);this.show_filmstrip=false;this.defer_fit.set(true);cx.notify();
                 }))))
             .when(!self.snapshot.photos.is_empty(),|row|row.child(action_button("clear-photos","清空照片",!self.snapshot.busy&&!self.snapshot.crop_editing,false,AppAction::ClearPhotos,self.on_action.clone())))
@@ -232,7 +255,7 @@ impl Workbench {
 
     fn inspector(&self,cx:&mut Context<Self>)->AnyElement {
         if !self.show_inspector {
-            return self.restore_strip("restore-inspector","面板",false,cx);
+            return self.restore_strip("restore-inspector",false,cx);
         }
         let (title,description)=match self.snapshot.panel {
             "landscape"=>("调色","影调、曲线与颜色"),"portrait"=>("人像","局部肤色与细节修饰"),
@@ -241,7 +264,7 @@ impl Workbench {
         let heading=div().flex_shrink_0().px(px(INSET)).py(px(15.)).border_b_1().border_color(theme::edge())
             .child(div().flex().items_center().justify_between().gap(px(8.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(self.chrome_button("collapse-inspector","收起",cx.listener(|this,_,window,cx|{
+                .child(self.chrome_icon_button("collapse-inspector",Chevron::Right,cx.listener(|this,_,window,cx|{
                     window.focus(&this.focus);this.show_inspector=false;this.defer_fit.set(true);cx.notify();
                 }))))
             .child(div().mt(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(description));
@@ -251,7 +274,6 @@ impl Workbench {
                 body=body.child(self.diagnostics_panel()).child(self.color_copy_buttons());
                 body=body.child(self.group_header("base","基础调色",cx));
                 if self.group_open("base"){
-                body=body.child(div().text_xs().text_color(theme::muted()).child("点击数值输入，双击名称重置该项。"));
                 for (key,label,min,max,step) in [
                     ("exposure","曝光",-3.,3.,0.05),("temperature","色温偏移",-100.,100.,1.),("tint","绿／洋红色调",-100.,100.,1.),
                     ("contrast","对比度",-100.,100.,1.),("highlights","高光",-100.,100.,1.),("shadows","阴影",-100.,100.,1.),
@@ -465,8 +487,9 @@ impl Workbench {
         self.shown_fit.set(Some(target));
         target
     }
-    fn chrome_space(&self)->ChromeSpace {
+    fn chrome_space(&self,window:&Window)->ChromeSpace {
         ChromeSpace{
+            header:if toolbar_merged(window){0.}else{theme::CANVAS_HEADER_HEIGHT},
             rail:if self.show_rail{theme::TOOL_RAIL_WIDTH}else{theme::COLLAPSED_STRIP},
             inspector:if self.show_inspector{theme::INSPECTOR_WIDTH}else{theme::COLLAPSED_STRIP},
             filmstrip:if self.show_filmstrip{theme::FILMSTRIP_HEIGHT}else{theme::COLLAPSED_STRIP},
@@ -477,10 +500,10 @@ impl Workbench {
         let measured_w=f32::from(measured.width)-theme::PREVIEW_PADDING*2.;
         let measured_h=f32::from(measured.height)-theme::PREVIEW_PADDING*2.;
         if measured_w>8.&&measured_h>8. {return (measured_w,measured_h);}
-        let chrome=self.chrome_space();
+        let chrome=self.chrome_space(window);
         let viewport=window.viewport_size();
         let w=(f32::from(viewport.width)-chrome.rail-chrome.inspector-theme::PREVIEW_PADDING*2.).max(1.);
-        let h=(f32::from(viewport.height)-theme::TOP_BAR_HEIGHT-theme::CANVAS_HEADER_HEIGHT-chrome.filmstrip-53.-theme::PREVIEW_PADDING*2.).max(1.);
+        let h=(f32::from(viewport.height)-theme::TOP_BAR_HEIGHT-chrome.header-chrome.filmstrip-theme::STATUS_BAR_HEIGHT-theme::PREVIEW_PADDING*2.).max(1.);
         (w,h)
     }
     fn zoom_with_wheel(&mut self,event:&gpui::ScrollWheelEvent,window:&mut Window,cx:&mut Context<Self>) {
@@ -491,7 +514,7 @@ impl Workbench {
             gpui::ScrollDelta::Pixels(delta)=>f32::from(delta.y)/f32::from(window.line_height()).max(1.),
         };
         if !lines.is_finite()||lines==0.{return;}
-        let chrome=self.chrome_space();
+        let chrome=self.chrome_space(window);
         let viewport=window.viewport_size();
         let fitted=display_size(width,height,ZoomMode::Fit,window.scale_factor(),f32::from(viewport.width),f32::from(viewport.height),chrome).0;
         let current=interaction::effective_zoom_percent(width,&self.snapshot.zoom,window.scale_factor(),fitted);
@@ -551,30 +574,31 @@ impl Workbench {
         }
         row.into_any_element()
     }
-    fn chrome_button(&self,id:&'static str,label:&'static str,listener:impl Fn(&gpui::ClickEvent,&mut Window,&mut App)+'static)->AnyElement {
-        div().id(id).h(px(26.)).px(px(7.)).flex_shrink_0().flex().items_center().justify_center()
+    /// Panel-level collapse control: an icon in a fixed spot, the same shape for rail, inspector and filmstrip.
+    fn chrome_icon_button(&self,id:&'static str,dir:Chevron,listener:impl Fn(&gpui::ClickEvent,&mut Window,&mut App)+'static)->AnyElement {
+        div().id(id).w(px(26.)).h(px(26.)).flex_shrink_0().flex().items_center().justify_center()
             .rounded(px(4.)).border_1().border_color(theme::edge()).bg(theme::panel())
-            .text_size(px(11.)).text_color(theme::muted()).child(label)
+            .child(chevron(dir,theme::muted()))
             .tab_stop(true).cursor_pointer()
-            .hover(|style|style.bg(theme::elevated()).text_color(theme::text()).border_color(theme::faint()))
+            .hover(|style|style.bg(theme::elevated()).border_color(theme::faint()))
             .focus(|style|style.border_color(theme::accent()))
             .on_click(listener)
             .into_any_element()
     }
-    fn restore_strip(&self,id:&'static str,label:&'static str,rail:bool,cx:&mut Context<Self>)->AnyElement {
+    fn restore_strip(&self,id:&'static str,rail:bool,cx:&mut Context<Self>)->AnyElement {
         div().id(id).w(px(theme::COLLAPSED_STRIP)).h_full().flex_shrink_0().flex().flex_col().items_center().justify_center()
             .bg(theme::shell()).when(rail,|strip|strip.border_r_1()).when(!rail,|strip|strip.border_l_1()).border_color(theme::edge())
-            .child(self.chrome_button(if rail{"expand-rail"}else{"expand-inspector"},label,cx.listener(move|this,_,window,cx|{
+            .child(self.chrome_icon_button(if rail{"expand-rail"}else{"expand-inspector"},if rail{Chevron::Right}else{Chevron::Left},cx.listener(move|this,_,window,cx|{
                 window.focus(&this.focus);
                 if rail{this.show_rail=true;}else{this.show_inspector=true;}
                 this.defer_fit.set(true);cx.notify();
             })))
             .into_any_element()
     }
-    fn restore_bar(&self,id:&'static str,label:&'static str,cx:&mut Context<Self>)->AnyElement {
+    fn restore_bar(&self,id:&'static str,cx:&mut Context<Self>)->AnyElement {
         div().id(id).h(px(theme::COLLAPSED_STRIP)).w_full().flex_shrink_0().flex().items_center().justify_center()
             .bg(theme::shell()).border_t_1().border_color(theme::edge())
-            .child(self.chrome_button("expand-filmstrip",label,cx.listener(|this,_,window,cx|{
+            .child(self.chrome_icon_button("expand-filmstrip",Chevron::Up,cx.listener(|this,_,window,cx|{
                 window.focus(&this.focus);this.show_filmstrip=true;this.defer_fit.set(true);cx.notify();
             })))
             .into_any_element()
@@ -587,10 +611,12 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement {
         let pending=self.pending_zoom.take();
+        let merged=toolbar_merged(window);
         let body=self.canvas_area(window,cx,pending);let inspector=self.inspector(cx);
+        let header=(!merged).then(||self.canvas_header());
         div().id("chromora-workbench").track_focus(&self.focus).size_full().flex().flex_col().font_family("Microsoft YaHei UI").text_size(px(13.)).text_color(theme::text()).bg(theme::shell())
-            .child(self.top_bar()).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
-                .child(div().flex().flex_1().min_h_0().min_w_0().flex_col().child(self.canvas_header()).child(body).child(self.filmstrip(cx))).child(inspector))
+            .child(self.top_bar(merged)).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
+                .child(div().flex().flex_1().min_h_0().min_w_0().flex_col().children(header).child(body).child(self.filmstrip(cx))).child(inspector))
             .on_drop(cx.listener(|this,paths:&ExternalPaths,w,cx|{this.dispatch(AppAction::ImportPaths(paths.paths().to_vec()),w,cx);}))
             .on_key_down(cx.listener(|this,event:&gpui::KeyDownEvent,w,cx|{
                 let key=event.keystroke.key.to_ascii_lowercase();
@@ -641,8 +667,10 @@ impl Render for Workbench {
 fn action_button(id:impl Into<SharedString>,label:impl Into<SharedString>,enabled:bool,selected:bool,action:AppAction,handler:ActionHandler)->impl IntoElement {
     let primary=selected&&matches!(&action,AppAction::Export(_)|AppAction::OpenImage);
     let mut button=div().id(id.into()).h(px(32.)).px(px(11.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(5.)).border_1()
-        .border_color(if primary&&enabled{theme::accent()}else if selected&&enabled{theme::faint()}else{theme::edge()})
-        .bg(if primary&&enabled{theme::accent()}else if selected{theme::elevated()}else{theme::panel()})
+        // Disabled buttons sink into the shell with a half-strength border, so they no longer
+        // read as "slightly grey but clickable" next to enabled ones.
+        .border_color(if !enabled{gpui::Rgba{a:0.45,..theme::edge()}}else if primary{theme::accent()}else if selected{theme::faint()}else{theme::edge()})
+        .bg(if !enabled{theme::shell()}else if primary{theme::accent()}else if selected{theme::elevated()}else{theme::panel()})
         .text_size(px(11.)).font_weight(if primary{FontWeight::SEMIBOLD}else{FontWeight::NORMAL})
         .text_color(if !enabled{theme::faint()}else if primary{theme::canvas()}else if selected{theme::accent()}else{theme::text()}).child(div().min_w_0().truncate().child(label.into()));
     if enabled {let click=handler.clone();let key_action=action.clone();button=button.tab_stop(true).cursor_pointer()
@@ -672,6 +700,23 @@ fn tool_icon(kind:&'static str,selected:bool)->impl IntoElement {
         }
     }).w(px(24.)).h(px(24.))
 }
+/// "1 张" for a single photo, "3 / 12" (current / total, 1-based) once there are several.
+fn filmstrip_count_label(current:usize,total:usize)->String{
+    if total<=1 {format!("{total} 张")} else {format!("{} / {total}",current.min(total-1)+1)}
+}
+#[derive(Clone,Copy,PartialEq,Debug)]enum Chevron{Left,Right,Up,Down}
+/// Drawn with paths like the rail icons, so it does not depend on a font having the glyph.
+fn chevron(dir:Chevron,color:gpui::Rgba)->impl IntoElement {
+    canvas(move|_,_,_|(),move|bounds,_,window,_|{
+        let points:[[f32;2];3]=match dir{
+            Chevron::Left=>[[8.,2.],[4.,6.],[8.,10.]],
+            Chevron::Right=>[[4.,2.],[8.,6.],[4.,10.]],
+            Chevron::Up=>[[2.,8.],[6.,4.],[10.,8.]],
+            Chevron::Down=>[[2.,4.],[6.,8.],[10.,4.]],
+        };
+        paint_line(window,&points.iter().map(|p|point(bounds.origin.x+px(p[0]),bounds.origin.y+px(p[1]))).collect::<Vec<_>>(),color);
+    }).w(px(12.)).h(px(12.))
+}
 fn slider_drag_flag(states:&RefCell<BTreeMap<String,Rc<Cell<bool>>>>,key:&str)->Rc<Cell<bool>>{
     states.borrow_mut().entry(key.to_owned()).or_insert_with(||Rc::new(Cell::new(false))).clone()
 }
@@ -687,11 +732,13 @@ fn move_curve_point(points:&mut [[f32;2]],index:usize,position:[f32;2]){
     }
     points[index][1]=position[1].clamp(0.,1.);
 }
+/// Whether the window is wide enough to carry the canvas tools in the top bar.
+fn toolbar_merged(window:&Window)->bool{f32::from(window.viewport_size().width)>=theme::MERGED_TOOLBAR_MIN_WIDTH}
 fn preview_logical_size(width:u32,height:u32,zoom:ZoomMode,dpi:f32)->Option<(f32,f32)>{let factor=match zoom{ZoomMode::Fit=>return None,ZoomMode::Actual=>1.,ZoomMode::Percent(p)=>p/100.};Some((width as f32*factor/dpi.max(1.),height as f32*factor/dpi.max(1.)))}
 fn display_size(width:u32,height:u32,zoom:ZoomMode,dpi:f32,viewport_width:f32,viewport_height:f32,chrome:ChromeSpace)->(f32,f32){
     if let Some(size)=preview_logical_size(width,height,zoom,dpi){return size;}
     let available_w=(viewport_width-chrome.rail-chrome.inspector-theme::PREVIEW_PADDING*2.).max(1.);
-    let available_h=(viewport_height-theme::TOP_BAR_HEIGHT-chrome.filmstrip-theme::CANVAS_HEADER_HEIGHT-96.).max(1.);
+    let available_h=(viewport_height-theme::TOP_BAR_HEIGHT-chrome.header-chrome.filmstrip-theme::STATUS_BAR_HEIGHT-theme::PREVIEW_PADDING*2.).max(1.);
     let scale=(available_w/width.max(1) as f32).min(available_h/height.max(1) as f32);
     (width as f32*scale,height as f32*scale)
 }
@@ -716,11 +763,24 @@ fn swatch(colors:Vec<[u8;3]>)->gpui::Div {
     use super::*;
     #[test]fn fixed_zoom_preserves_device_pixel_size_across_windows_dpi(){for dpi in [1.,1.25,1.5,2.]{let(w,h)=preview_logical_size(1600,1000,ZoomMode::Actual,dpi).unwrap();assert!((w*dpi-1600.).abs()<0.01);assert!((h*dpi-1000.).abs()<0.01);}}
     #[test]fn fit_grows_when_chrome_collapses(){
-        let full=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT};
-        let slim=ChromeSpace{rail:theme::COLLAPSED_STRIP,inspector:theme::COLLAPSED_STRIP,filmstrip:theme::COLLAPSED_STRIP};
+        let full=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT,header:theme::CANVAS_HEADER_HEIGHT};
+        let slim=ChromeSpace{rail:theme::COLLAPSED_STRIP,inspector:theme::COLLAPSED_STRIP,filmstrip:theme::COLLAPSED_STRIP,header:0.};
         let open=display_size(4000,3000,ZoomMode::Fit,1.,1024.,650.,full);
         let collapsed=display_size(4000,3000,ZoomMode::Fit,1.,1024.,650.,slim);
         assert!(collapsed.0>open.0&&collapsed.1>open.1);
+    }
+    #[test]fn merged_toolbar_gives_the_photo_the_header_row(){
+        let split=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT,header:theme::CANVAS_HEADER_HEIGHT};
+        let merged=ChromeSpace{header:0.,..split};
+        let a=display_size(3000,4000,ZoomMode::Fit,1.,1600.,900.,split);
+        let b=display_size(3000,4000,ZoomMode::Fit,1.,1600.,900.,merged);
+        assert!((b.1-a.1-theme::CANVAS_HEADER_HEIGHT).abs()<0.01,"{a:?} {b:?}");
+    }
+    #[test]fn filmstrip_count_reads_as_position_not_padded_counter(){
+        assert_eq!(filmstrip_count_label(0,1),"1 张");
+        assert_eq!(filmstrip_count_label(0,12),"1 / 12");
+        assert_eq!(filmstrip_count_label(2,12),"3 / 12");
+        assert_eq!(filmstrip_count_label(99,3),"3 / 3");
     }
     #[test]fn drag_region_works_in_every_direction(){let r=region_from_points([0.8,0.7],[0.2,0.1]);assert!((r.x-0.2).abs()<1e-6);assert!((r.y-0.1).abs()<1e-6);assert!((r.width-0.6).abs()<1e-6);assert!((r.height-0.6).abs()<1e-6);}
     #[test]fn imported_close_curve_points_keep_x_and_allow_y_edits(){
