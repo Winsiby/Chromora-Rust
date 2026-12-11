@@ -168,11 +168,12 @@ impl Workbench {
             .into_any_element()
     }
     pub(super) fn crop_editor(&self,cx:&mut Context<Self>)->AnyElement{
-        let active=self.snapshot.crop_editing;let mut body=div().flex().flex_col().gap(px(12.)).child(section_title("构图"));
+        let active=self.snapshot.crop_editing;let mut body=div().flex().flex_col().gap(px(12.)).child(section_title("裁剪与旋转"));
+        let g=&self.snapshot.settings.geometry;let geometry_changed=g.crop.is_some()||g.quarter_turns!=0||g.straighten_degrees.abs()>0.05;
         if !active{return body.child(div().text_sm().text_color(theme::muted()).child("裁剪、旋转和拉直均可在工程中继续修改。"))
             .child(div().id("begin-crop").px(px(10.)).py(px(9.)).border_1().border_color(theme::paper()).cursor_pointer().child("编辑构图")
                 .on_click(cx.listener(|this,_,w,cx|{if !this.enabled()||!this.commit_pending_input(w,cx){return;}this.tools.crop=Some(this.snapshot.settings.geometry.crop.unwrap_or_default());this.dispatch(AppAction::BeginEdit,w,cx);this.dispatch(AppAction::SetCropEditing(true),w,cx);cx.notify();})))
-            .child(action_button("reset-geometry","恢复原构图",self.enabled(),false,AppAction::ResetGeometry,self.on_action.clone())).into_any_element();}
+            .child(action_button("reset-geometry","恢复原构图",self.enabled()&&geometry_changed,false,AppAction::ResetGeometry,self.on_action.clone())).into_any_element();}
         body=body.child(div().text_xs().text_color(theme::muted()).child("拖出裁剪框，框内拖动可移动。Enter确认，Esc取消。"));
         let mut ratios=div().flex().flex_wrap().gap(px(5.));
         let (sw,sh)=self.snapshot.source_size.unwrap_or((1,1));let (gw,gh)=output_dimensions(sw,sh,&self.visible_geometry());
@@ -197,9 +198,12 @@ impl Workbench {
         let enabled=self.enabled();let mut body=div().flex().flex_col().gap(px(11.)).child(section_title("局部蒙版"))
             .child(div().text_xs().text_color(theme::muted()).child("先选形状，再在照片上拖出范围。选中后可拖动控制点。"));
         let mut buttons=div().flex().gap(px(6.));
-        for(radial,label)in[(false,"线性渐变"),(true,"径向椭圆")]{buttons=buttons.child(div().id(if radial{"new-radial-mask"}else{"new-linear-mask"}).px(px(8.)).py(px(7.)).border_1().border_color(if self.tools.mask_draw==Some(radial){theme::paper()}else{theme::edge()}).cursor_pointer().child(label)
+        for(radial,label)in[(false,"线性渐变"),(true,"径向椭圆")]{buttons=buttons.child(div().id(if radial{"new-radial-mask"}else{"new-linear-mask"}).px(px(8.)).py(px(7.)).border_1().border_color(if self.tools.mask_draw==Some(radial){theme::accent()}else{theme::edge()}).when(self.tools.mask_draw==Some(radial),|d|d.bg(theme::elevated()).text_color(theme::accent())).cursor_pointer().child(label)
             .on_click(cx.listener(move|this,_,w,cx|{if enabled{this.tools.mask_draw=Some(radial);this.dispatch(AppAction::SetMaskOverlay(true),w,cx);cx.notify();}})));}
-        body=body.child(buttons).child(action_button("mask-overlay","显示覆盖范围",enabled,self.snapshot.mask_overlay,AppAction::SetMaskOverlay(!self.snapshot.mask_overlay),self.on_action.clone()));
+        let has_masks=!self.snapshot.settings.masks.is_empty();
+        // Overlay is only meaningful with a mask; keep it switchable off if a shape button already turned it on.
+        body=body.child(buttons).child(action_button("mask-overlay","显示覆盖范围",enabled&&(has_masks||self.snapshot.mask_overlay),self.snapshot.mask_overlay,AppAction::SetMaskOverlay(!self.snapshot.mask_overlay),self.on_action.clone()));
+        if !has_masks{body=body.child(div().text_xs().text_color(theme::muted()).child("尚未添加局部区域"));}
         for(index,mask)in self.snapshot.settings.masks.iter().enumerate(){let selected=self.snapshot.selected_mask==Some(index);body=body.child(action_button(format!("mask-item-{index}"),format!("{} {}",if mask.enabled{"●"}else{"○"},mask.name),enabled,selected,AppAction::SelectMask(Some(index)),self.on_action.clone()));}
         if let Some(index)=self.snapshot.selected_mask.filter(|i|*i<self.snapshot.settings.masks.len()){
             let mask=&self.snapshot.settings.masks[index];let mut commands=div().flex().flex_wrap().gap(px(5.));

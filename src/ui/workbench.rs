@@ -301,19 +301,23 @@ impl Workbench {
                     body=body.child(div().id("confirm-region").px(px(10.)).py(px(8.)).bg(theme::well()).border_1().border_color(theme::edge()).cursor_pointer().child("确认区域（Enter）")
                         .on_click(cx.listener(|this,_,w,cx|this.commit_region(w,cx))));
                 }
-                body=body.child(action_button("clear-region","清除区域",self.enabled(),false,AppAction::SetSkinRegion(None),self.on_action.clone()));
+                body=body.child(action_button("clear-region","清除区域",self.enabled()&&self.snapshot.settings.skin_region.is_some(),false,AppAction::SetSkinRegion(None),self.on_action.clone()));
                 for(k,l)in[("blemishes","弱化瑕疵"),("smoothing","平滑皮肤"),("skinTone","均匀肤色"),("texture","保留纹理")]{
                     let value=self.snapshot.settings.value(k).unwrap_or(0.);
                     body=body.child(self.numeric_control(k,l,value,0.,100.,1.,0.,self.enabled()&&self.snapshot.settings.skin_region.is_some(),InputTarget::Global(k.into()),cx));
                 }body=body.child(self.preset_buttons(true));
             },
             "styles"=>{
+                // Say in words whether a LUT is applied; the old selected-looking 停用 LUT read like a primary action.
+                let lut_state=match self.snapshot.selected_lut.as_ref(){
+                    Some(path)=>format!("正在使用：{}",path.file_stem().unwrap_or_default().to_string_lossy()),
+                    None=>"未使用 LUT".to_owned()};
+                let has_lut=self.snapshot.selected_lut.is_some();
                 body=body.child(self.preset_buttons(false)).child(section_title("sRGB 3D LUT"))
-                    .child(div().text_xs().text_color(theme::muted()).child("选择滤镜后，可到“调色”继续微调。"))
-                    .child(div().text_xs().text_color(theme::muted()).child("基础调色 → 应用风格 → 成片微调"))
+                    .child(div().min_w_0().truncate().text_xs().text_color(if has_lut{theme::text()}else{theme::muted()}).child(lut_state))
                     .child(action_button("import-lut","导入 .cube",!self.snapshot.busy,false,AppAction::ImportLut,self.on_action.clone()))
-                    .child(action_button("no-lut","停用 LUT",self.enabled(),self.snapshot.selected_lut.is_none(),AppAction::SelectLut(None),self.on_action.clone()))
-                    .child(self.control("lutStrength","LUT 强度",0.,100.,1.,cx));
+                    .child(action_button("no-lut","停用 LUT",self.enabled()&&has_lut,false,AppAction::SelectLut(None),self.on_action.clone()))
+                    .when(has_lut,|b|b.child(self.control("lutStrength","LUT 强度",0.,100.,1.,cx)));
                 for (index,path) in self.snapshot.luts.iter().enumerate(){
                     let selected=self.snapshot.selected_lut.as_ref()==Some(path);let favorite=self.snapshot.favorites.contains(path);
                     let name=path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -328,7 +332,7 @@ impl Workbench {
             "crop"=>{body=body.child(self.crop_editor(cx));},
             "masks"=>{body=body.child(self.mask_editor(cx));},
             "project"=>{
-                body=body.child(section_title("工程与交付"))
+                body=body.child(section_title("工程文件"))
                     .child(div().text_xs().text_color(theme::muted()).child(format!("数据目录：{}",self.snapshot.data_root)))
                     .child(div().text_xs().text_color(theme::muted()).child(match self.snapshot.color_pipeline {
                         Some(chromora::core::ColorPipeline::LegacySrgb)=>"当前照片：旧版色彩兼容。旧工程首次保存将另存新版。",
@@ -338,9 +342,10 @@ impl Workbench {
                         None=>"新导入照片使用高精度色彩转换。",
                     }))
                     .child(div().text_xs().text_color(theme::muted()).child("工程保存所有照片的参数和风格引用。使用文件名为工程命名。"))
+                    // Where the project lives (or that it doesn't yet) comes before the action that changes it.
+                    .child(div().min_w_0().truncate().text_xs().text_color(theme::text()).child(self.snapshot.project_path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"尚未保存工程".into())))
                     .child(action_button("project-save-as","工程另存为…",self.enabled(),false,AppAction::SaveProjectAs,self.on_action.clone()));
-                body=body.child(div().text_xs().text_color(theme::muted()).child(self.snapshot.project_path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"尚未保存工程".into())))
-                    .child(section_title("导出设置"));
+                body=body.child(section_title("导出设置"));
                 for formats in [[ExportFormat::Jpeg,ExportFormat::Png,ExportFormat::Tiff].as_slice(),[ExportFormat::Psd,ExportFormat::Patchy].as_slice()]{
                     body=body.child(div().flex().gap(px(6.)).children(formats.iter().map(|&format|action_button(format!("format-{format:?}"),format.label(),!self.snapshot.busy,self.snapshot.export_format==format,AppAction::SetExportFormat(format),self.on_action.clone()))));
                 }
@@ -356,12 +361,19 @@ impl Workbench {
                     body=body.child(div().flex().gap(px(6.))
                         .child(action_button("size-original","原尺寸",!self.snapshot.busy,edge.is_none(),AppAction::SetExportLongEdge(None),self.on_action.clone()))
                         .child(action_button("size-limited","限制长边",!self.snapshot.busy,edge.is_some(),AppAction::SetExportLongEdge(Some(edge.unwrap_or(2048))),self.on_action.clone())));
-                    if let Some(edge)=edge{body=body.child(self.numeric_control("export-edge","长边像素",edge as f32,1.,30000.,1.,2048.,!self.snapshot.busy,InputTarget::ExportLongEdge,cx));}
-                    body=body.child(div().text_xs().text_color(theme::muted()).child("构图后等比缩小，不放大小图。"));
+                    if let Some(edge)=edge{body=body.child(self.numeric_control("export-edge","长边像素",edge as f32,1.,30000.,1.,2048.,!self.snapshot.busy,InputTarget::ExportLongEdge,cx))
+                        .child(div().text_xs().text_color(theme::muted()).child("构图后等比缩小，不放大小图。"));}
                 }else{body=body.child(div().text_xs().text_color(theme::muted()).child("PSD 与 Patchy 保留原尺寸。"));}
-                body=body.child(action_button("export-selected","导出当前照片…",self.enabled(),true,AppAction::Export(self.snapshot.export_format),self.on_action.clone()))
+                body=body.child(action_button("export-selected",format!("导出当前照片 · {}…",self.snapshot.export_format.label()),self.enabled(),true,AppAction::Export(self.snapshot.export_format),self.on_action.clone()))
                     .child(action_button("export-all",format!("导出全部 {} 张…",self.snapshot.photos.len()),self.enabled()&&self.snapshot.export_format!=ExportFormat::Patchy,false,AppAction::ExportAll,self.on_action.clone()));
-                body=body.child(div().text_xs().text_color(theme::muted()).child("PNG 为 16 位无损输出。输出色彩空间可选 Display P3、Adobe RGB 或 ProPhoto RGB，超出色域的部分会被裁剪；PSD 与 Patchy 固定 sRGB。PSD 包含 Original 和 Edited 两个像素图层；调色参数及撤销历史保存在工程。Patchy 通过 16 位 TIFF 继续精修。"));
+                // One note for the chosen format instead of one paragraph covering all of them.
+                let note=match self.snapshot.export_format{
+                    ExportFormat::Png|ExportFormat::Tiff=>"16 位无损输出。选择广色域时，超出所选色域的部分会被裁剪。",
+                    ExportFormat::Psd=>"固定 sRGB。包含 Original（原图）和 Edited（调整后）两个像素图层；调色参数和撤销历史保存在工程里。",
+                    ExportFormat::Patchy=>"固定 sRGB。以 16 位 TIFF 交给 Patchy 继续精修。",
+                    _=>"选择广色域时，超出所选色域的部分会被裁剪。",
+                };
+                body=body.child(div().text_xs().text_color(theme::muted()).child(note));
             },
             _=>{body=body.child(photo_info_panel(self.snapshot.photo_info.as_ref(),self.snapshot.image_size,self.snapshot.image_size.is_some()));}
         }
@@ -669,7 +681,7 @@ fn action_button(id:impl Into<SharedString>,label:impl Into<SharedString>,enable
     let mut button=div().id(id.into()).h(px(32.)).px(px(11.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(5.)).border_1()
         // Disabled buttons sink into the shell with a half-strength border, so they no longer
         // read as "slightly grey but clickable" next to enabled ones.
-        .border_color(if !enabled{gpui::Rgba{a:0.45,..theme::edge()}}else if primary{theme::accent()}else if selected{theme::faint()}else{theme::edge()})
+        .border_color(if !enabled{gpui::Rgba{a:0.45,..theme::edge()}}else if primary||selected{theme::accent()}else{theme::edge()})
         .bg(if !enabled{theme::shell()}else if primary{theme::accent()}else if selected{theme::elevated()}else{theme::panel()})
         .text_size(px(11.)).font_weight(if primary{FontWeight::SEMIBOLD}else{FontWeight::NORMAL})
         .text_color(if !enabled{theme::faint()}else if primary{theme::canvas()}else if selected{theme::accent()}else{theme::text()}).child(div().min_w_0().truncate().child(label.into()));
