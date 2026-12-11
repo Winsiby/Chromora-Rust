@@ -316,7 +316,8 @@ impl Workbench {
                     None=>"未使用 LUT".to_owned()};
                 let has_lut=self.snapshot.selected_lut.is_some();
                 body=body.child(self.preset_buttons(false)).child(section_title("sRGB 3D LUT"))
-                    .child(div().min_w_0().truncate().text_xs().text_color(if has_lut{theme::text()}else{theme::muted()}).child(lut_state))
+                    // No .truncate() here: in this column gpui 0.2.2 caches a zero-width first measurement and draws nothing.
+                    .child(div().min_w_0().text_xs().text_color(if has_lut{theme::text()}else{theme::muted()}).child(ellipsize(&lut_state,290.,12.)))
                     .child(action_button("import-lut","导入 .cube",!self.snapshot.busy,false,AppAction::ImportLut,self.on_action.clone()))
                     .child(action_button("no-lut","停用 LUT",self.enabled()&&has_lut,false,AppAction::SelectLut(None),self.on_action.clone()))
                     .when(has_lut,|b|b.child(self.control("lutStrength","LUT 强度",0.,100.,1.,cx)));
@@ -345,7 +346,8 @@ impl Workbench {
                     }))
                     .child(div().text_xs().text_color(theme::muted()).child("工程保存所有照片的参数和风格引用。使用文件名为工程命名。"))
                     // Where the project lives (or that it doesn't yet) comes before the action that changes it.
-                    .child(div().min_w_0().truncate().text_xs().text_color(theme::text()).child(self.snapshot.project_path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"尚未保存工程".into())))
+                    // Wraps instead of .truncate(): the path's tail is the useful part, and truncate draws only "…" here (gpui 0.2.2).
+                    .child(div().min_w_0().text_xs().text_color(theme::text()).child(self.snapshot.project_path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"尚未保存工程".into())))
                     .child(action_button("project-save-as","工程另存为…",self.enabled(),false,AppAction::SaveProjectAs,self.on_action.clone()));
                 body=body.child(section_title("导出设置"));
                 for formats in [[ExportFormat::Jpeg,ExportFormat::Png,ExportFormat::Tiff].as_slice(),[ExportFormat::Psd,ExportFormat::Patchy].as_slice()]{

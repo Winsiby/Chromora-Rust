@@ -135,7 +135,11 @@ fn photo_info_rows(
         (Some(value), None) => value.clone(),
         (None, _) => missing(),
     };
-    let camera = join_known([info.make.as_deref(), info.model.as_deref()], " ");
+    // Canon, Nikon and others repeat the maker in Model ("Canon" + "Canon EOS 5D Mark III"); show it once.
+    let make = info.make.as_deref().filter(|make| {
+        !info.model.as_deref().is_some_and(|model| model.trim().to_lowercase().starts_with(&make.trim().to_lowercase()))
+    });
+    let camera = join_known([make, info.model.as_deref()], " ");
     let focal = match (info.focal_length_mm, info.equivalent_focal_length_35mm) {
         (Some(actual), Some(equivalent)) => {
             format!("{} mm / {} mm eq", number(actual), number(equivalent))
