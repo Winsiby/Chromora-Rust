@@ -117,7 +117,21 @@ fn icc_profile(space: ExportColorSpace) -> CoreResult<Vec<u8>> {
         ExportColorSpace::AdobeRgb => ColorProfile::new_adobe_rgb(),
         ExportColorSpace::ProPhotoRgb => ColorProfile::new_pro_photo_rgb(),
     };
-    Ok(profile.encode()?)
+    encode_icc(&profile)
+}
+
+/// ICC header creation date (bytes 24..36): 2026-01-01 00:00:00.
+const ICC_CREATION_DATE: [u8; 12] = [0x07, 0xEA, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0];
+
+/// moxcms stamps the ICC header with the current time, so identical exports
+/// made a second apart would differ byte for byte. Pin the date instead; the
+/// profile ID is left zero, so no checksum needs updating.
+fn encode_icc(profile: &ColorProfile) -> CoreResult<Vec<u8>> {
+    let mut bytes = profile.encode()?;
+    if let Some(date) = bytes.get_mut(24..36) {
+        date.copy_from_slice(&ICC_CREATION_DATE);
+    }
+    Ok(bytes)
 }
 
 fn encode_jpeg_exclusive(image: &RgbImage, path: &Path, quality: u8, space: ExportColorSpace, cancel: &RenderCancellation) -> CoreResult<()> {
@@ -252,7 +266,7 @@ pub fn export_psd(doc: &PhotoDocument, path: &Path) -> CoreResult<()> {
 }
 
 fn export_psd_cancellable(doc: &PhotoDocument, path: &Path, cancel: &RenderCancellation) -> CoreResult<()> {
-    let profile = ColorProfile::new_srgb().encode()?;
+    let profile = encode_icc(&ColorProfile::new_srgb())?;
     let (out_width, out_height) = super::output_dimensions(doc.width(), doc.height(), &doc.settings.geometry);
     validate_psd_size(out_width, out_height, profile.len())?;
     let mut hydrated;
@@ -336,6 +350,15 @@ mod tests {
     use image::{ImageDecoder, ImageReader, RgbImage};
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn icc_profiles_carry_a_fixed_creation_date() {
+        for space in [ExportColorSpace::Srgb, ExportColorSpace::DisplayP3, ExportColorSpace::AdobeRgb, ExportColorSpace::ProPhotoRgb] {
+            let bytes = icc_profile(space).unwrap();
+            assert_eq!(bytes[24..36], ICC_CREATION_DATE, "{space:?}");
+            assert!(ColorProfile::new_from_slice(&bytes).is_ok(), "{space:?}");
+        }
+    }
 
     #[test]
     fn cancellation_after_encoding_removes_temporary_file_before_publication() {
