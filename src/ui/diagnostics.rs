@@ -43,7 +43,17 @@ impl Workbench {
         if let Some(progress)=&self.snapshot.progress {
             if !progress.current_file.is_empty(){text=format!("{}  {}",text,progress.current_file);}
         }
-        row=row.child(div().flex_1().min_w_0().truncate().child(text));
+        if self.snapshot.reset_notice&&self.snapshot.progress.is_none(){
+            // Reset is one undo step; say so where people look after clicking it, with undo one click away.
+            let undo=self.on_action.clone();
+            row=row.child(div().flex_shrink_0().text_color(theme::text()).child("已重置全部"))
+                .child(div().id("undo-reset").flex_shrink_0().px(px(6.)).py(px(2.)).rounded(px(3.)).text_color(theme::accent()).cursor_pointer()
+                    .hover(|s|s.bg(theme::elevated()).text_color(theme::accent_hover()))
+                    .child("撤销").on_click(move|_,w,cx|undo(AppAction::Undo,w,cx)))
+                .child(div().flex_1());
+        }else{
+            row=row.child(div().flex_1().min_w_0().truncate().child(text));
+        }
         if let Some(progress)=&self.snapshot.progress {
             row=row.child(div().flex_shrink_0().px(px(7.)).py(px(3.)).rounded(px(3.)).bg(theme::well())
                 .text_color(theme::text()).child(format!("{} / {}",progress.completed,progress.total)))

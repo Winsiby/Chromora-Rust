@@ -1,10 +1,11 @@
 use gpui::{div, px, FontWeight, IntoElement, ParentElement, Styled, prelude::*};
-use chromora::core::{CaptureFileFormat, ColorConversionState, PhotoInfo, WhiteBalanceMode};
+use chromora::core::{CaptureFileFormat, ColorConversionState, ColorPipeline, PhotoInfo, WhiteBalanceMode};
 use super::theme;
 pub(super) fn photo_info_panel(
     info: Option<&PhotoInfo>,
     dimensions: Option<(u32, u32)>,
     has_image: bool,
+    pipeline: Option<&ColorPipeline>,
 ) -> impl IntoElement {
     let mut panel = div()
         .id("photo-info-scroll")
@@ -14,7 +15,10 @@ pub(super) fn photo_info_panel(
         .gap(px(16.0));
 
     if has_image {
-        let (capture_rows, file_rows) = photo_info_rows(info, dimensions);
+        let (capture_rows, mut file_rows) = photo_info_rows(info, dimensions);
+        if let Some(pipeline) = pipeline {
+            file_rows.push(("处理版本", pipeline_label(pipeline).to_owned()));
+        }
         // Ten rows of 无数据 say nothing ten times; one line says it once.
         let no_capture_data = capture_rows.iter().all(|(_, value)| value == "无数据");
         if no_capture_data {
@@ -47,6 +51,16 @@ pub(super) fn photo_info_panel(
     }
 
     panel
+}
+
+/// Which color pipeline this photo is processed with (moved here from the project page).
+fn pipeline_label(pipeline: &ColorPipeline) -> &'static str {
+    match pipeline {
+        ColorPipeline::LegacySrgb => "旧版色彩兼容",
+        ColorPipeline::HqSrgb => "0.6 高精度兼容",
+        ColorPipeline::AccurateSrgb => "0.7 精确 JPEG 解码",
+        ColorPipeline::FloatSrgb => "0.8 浮点细节处理",
+    }
 }
 
 fn info_group(title: &'static str, rows: Vec<(&'static str, String)>) -> impl IntoElement {
