@@ -117,7 +117,32 @@ fn icc_profile(space: ExportColorSpace) -> CoreResult<Vec<u8>> {
         ExportColorSpace::AdobeRgb => ColorProfile::new_adobe_rgb(),
         ExportColorSpace::ProPhotoRgb => ColorProfile::new_pro_photo_rgb(),
     };
-    encode_icc(&profile)
+    let mut bytes = encode_icc(&profile)?;
+    if matches!(space, ExportColorSpace::DisplayP3)
+        && let Some(offset) = cicp_primaries_offset(&bytes)
+    {
+        // moxcms 0.9.1 tags Display P3 with CICP primaries 11 (DCI-P3, DCI
+        // white point); readers that honour the cicp tag would decode with the
+        // wrong white. 12 = SMPTE EG 432-1, D65 — correct for Display P3.
+        bytes[offset] = 12;
+    }
+    Ok(bytes)
+}
+
+/// Byte offset of the CICP colour-primaries field, if the profile carries a cicp tag.
+fn cicp_primaries_offset(bytes: &[u8]) -> Option<usize> {
+    let count = u32::from_be_bytes(bytes.get(128..132)?.try_into().ok()?) as usize;
+    for index in 0..count {
+        let entry = 132usize.checked_add(index.checked_mul(12)?)?;
+        if bytes.get(entry..entry + 4)? == b"cicp" {
+            let offset = u32::from_be_bytes(bytes.get(entry + 4..entry + 8)?.try_into().ok()?) as usize;
+            // Tag data: 'cicp' type signature, 4 reserved bytes, then the four u8 fields.
+            bytes.get(offset..offset + 4)?;
+            bytes.get(offset + 8)?;
+            return Some(offset + 8);
+        }
+    }
+    None
 }
 
 /// ICC header creation date (bytes 24..36): 2026-01-01 00:00:00.
@@ -357,6 +382,20 @@ mod tests {
             let bytes = icc_profile(space).unwrap();
             assert_eq!(bytes[24..36], ICC_CREATION_DATE, "{space:?}");
             assert!(ColorProfile::new_from_slice(&bytes).is_ok(), "{space:?}");
+        }
+    }
+
+    #[test]
+    fn display_p3_icc_tag_declares_the_d65_white_point() {
+        let p3 = icc_profile(ExportColorSpace::DisplayP3).unwrap();
+        let offset = cicp_primaries_offset(&p3).expect("Display P3 profile must carry a cicp tag");
+        assert_eq!(p3[offset], 12, "Display P3 CICP primaries must be SMPTE EG 432-1 (D65), not DCI");
+        assert!(ColorProfile::new_from_slice(&p3).is_ok());
+        for space in [ExportColorSpace::Srgb, ExportColorSpace::AdobeRgb, ExportColorSpace::ProPhotoRgb] {
+            let bytes = icc_profile(space).unwrap();
+            if let Some(offset) = cicp_primaries_offset(&bytes) {
+                assert_ne!(bytes[offset], 12, "{space:?} must not claim Display P3 primaries");
+            }
         }
     }
 
