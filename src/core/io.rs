@@ -43,6 +43,26 @@ pub(crate) fn decode_source_with_pipeline(path: &Path, pipeline: ColorPipeline) 
     if super::raw::is_raw_path(path) {
         return super::raw::decode_raw(path);
     }
+    let decoded = decode_standard_image(path, pipeline);
+    if decoded.is_ok() {
+        return decoded;
+    }
+    // Some cameras write RAW data with a mismatched extension (for example DSC.NEF
+    // renamed to .JPG). Only after standard decoding has genuinely failed, let
+    // LibRaw inspect a file whose container signature still looks like a RAW.
+    if super::raw::looks_like_raw_file(path) {
+        match super::raw::decode_raw(path) {
+            Ok(raw) => return Ok(raw),
+            // LibRaw recognised the camera but cannot develop it: that is the
+            // real reason, and far clearer than the TIFF decoder's tag error.
+            Err(error @ CoreError::UnsupportedRawCamera(_)) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    decoded
+}
+
+fn decode_standard_image(path: &Path, pipeline: ColorPipeline) -> CoreResult<DecodedImage> {
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let format = match reader.format() {
         Some(format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Tiff)) => format,
@@ -241,6 +261,19 @@ mod tests {
             assert!((f64::from(*actual) - expected).abs() < 4.0 / 65535.0, "code={code}, actual={actual}, expected={expected}");
         }
         assert!(decoded.pixels.as_raw().iter().any(|v| (v * 255.0 - (v * 255.0).round()).abs() > 0.01));
+    }
+
+    #[test]
+    fn standard_failure_falls_back_to_raw_only_for_raw_like_container() {
+        let dir = tempdir().unwrap();
+        let raw_like = dir.path().join("mislabelled.NEF.JPG");
+        std::fs::write(&raw_like, b"II*\0not a decodable TIFF").unwrap();
+        // The candidate container is not fully decodable here, but the fallback
+        // decision must be taken only on the normal decoder's genuine failure.
+        let plain = dir.path().join("plain.jpg");
+        std::fs::write(&plain, b"not an image").unwrap();
+        assert!(super::decode_source(&raw_like).is_err());
+        assert!(super::decode_source(&plain).is_err());
     }
 
     #[test]

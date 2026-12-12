@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::{io::Read, path::{Path, PathBuf}};
 
 use image::{ColorType, ImageFormat, Rgb32FImage};
 
@@ -13,6 +13,20 @@ pub fn is_raw_path(path: &Path) -> bool {
             "fff" | "iiq" | "k25" | "kdc" | "mef" | "mos" | "mrw" | "nef" |
             "nrw" | "orf" | "pef" | "raf" | "raw" | "rw2" | "rwl" | "sr2" | "srf" | "srw" | "x3f")
     })
+}
+
+pub(crate) fn looks_like_raw_file(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false; };
+    let mut header = [0u8; 16];
+    let Ok(read) = file.read(&mut header) else { return false; };
+    let header = &header[..read];
+    // Camera RAW files are TIFF-based container variants. Ordinary TIFF images are
+    // decoded by the normal path first; this is only consulted after that failed.
+    if header.starts_with(b"II*\0") || header.starts_with(b"MM\0*") {
+        return true;
+    }
+    // Fujifilm RAF and Panasonic RW2 use distinct container signatures.
+    header.starts_with(b"FUJIFILM") || header.starts_with(b"IIU\0")
 }
 
 #[repr(C)]
@@ -53,6 +67,21 @@ fn raw_error(message: impl Into<String>) -> CoreError {
     CoreError::Raw(message.into())
 }
 
+// Status codes from native/raw_bridge.h; keep in sync.
+const NO_CAMERA_MATRIX: i32 = -2;
+const UNDECODABLE_DATA: i32 = -3;
+
+/// LibRaw opened the file but cannot really develop it (no colour data for the
+/// model, or its sensor data fails to decode); showing its output would be garbage.
+fn unsupported_camera(metadata: &RawMetadata) -> CoreError {
+    let make = metadata_text(&metadata.make).unwrap_or_default();
+    let model = metadata_text(&metadata.model).unwrap_or_default();
+    let camera = if model.is_empty() { make }
+        else if make.is_empty() || model.to_ascii_lowercase().starts_with(&make.to_ascii_lowercase()) { model }
+        else { format!("{make} {model}") };
+    CoreError::UnsupportedRawCamera(if camera.is_empty() { "未知型号".into() } else { camera })
+}
+
 pub fn libraw_path() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(directory) = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf)) {
@@ -82,6 +111,9 @@ pub(crate) fn decode_raw(path: &Path) -> CoreResult<DecodedImage> {
     // The C++ boundary validates dimensions/layout, catches library return codes,
     // and owns/frees LibRaw's internal allocations before returning.
     let status = unsafe { chromora_decode_raw(dll.as_ptr(), source.as_ptr(), &mut pointer, &mut width, &mut height, &mut metadata, message.as_mut_ptr(), message.len()) };
+    if status == NO_CAMERA_MATRIX || status == UNDECODABLE_DATA {
+        return Err(unsupported_camera(&metadata));
+    }
     if status != 0 {
         return Err(raw_error(unsafe { CStr::from_ptr(message.as_ptr()) }.to_string_lossy()));
     }
@@ -120,6 +152,39 @@ mod tests {
         assert!(is_raw_path(Path::new("camera.RAF")));
         assert!(!is_raw_path(Path::new("edit.tif")));
         assert!(!is_raw_path(Path::new("edit.jpg")));
+    }
+
+    #[test]
+    fn raw_container_signatures_are_recognised_without_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, header) in [
+            ("little-endian.jpg", b"II*\0".as_slice()),
+            ("big-endian.jpg", b"MM\0*".as_slice()),
+            ("raf.jpg", b"FUJIFILM".as_slice()),
+            ("rw2.jpg", b"IIU\0".as_slice()),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, header).unwrap();
+            assert!(looks_like_raw_file(&path), "{name}");
+        }
+        let jpeg = dir.path().join("real.jpg");
+        std::fs::write(&jpeg, b"\xff\xd8\xff\xe0").unwrap();
+        assert!(!looks_like_raw_file(&jpeg));
+    }
+
+    #[test]
+    fn unsupported_camera_error_names_the_model_once() {
+        let named = |make: &str, model: &str| {
+            let mut metadata = RawMetadata::default();
+            set_text(&mut metadata.make, make);
+            set_text(&mut metadata.model, model);
+            match unsupported_camera(&metadata) { CoreError::UnsupportedRawCamera(camera) => camera, other => panic!("{other:?}") }
+        };
+        assert_eq!(named("Nikon", "Z5_2"), "Nikon Z5_2");
+        assert_eq!(named("Canon", "Canon EOS R1"), "Canon EOS R1");
+        assert_eq!(named("", ""), "未知型号");
+        let message = CoreError::UnsupportedRawCamera("Nikon Z5_2".into()).to_string();
+        assert!(message.contains("Nikon Z5_2") && message.contains("暂不支持"));
     }
 
     #[test]

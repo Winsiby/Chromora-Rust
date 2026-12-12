@@ -15,6 +15,11 @@ struct ChromoraRawMetadata {
     unsigned orientation;
 };
 
+// chromora_decode_raw status codes besides 0 (success) and -1 (generic failure).
+// Keep in sync with src/core/raw.rs.
+constexpr int CHROMORA_RAW_NO_CAMERA_MATRIX = -2;
+constexpr int CHROMORA_RAW_UNDECODABLE_DATA = -3;
+
 extern "C" int chromora_decode_raw(const wchar_t *dll_path, const wchar_t *source,
     unsigned short **pixels, unsigned int *width, unsigned int *height,
     ChromoraRawMetadata *metadata, char *error, size_t error_capacity);
