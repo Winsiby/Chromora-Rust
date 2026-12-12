@@ -42,6 +42,8 @@ pub enum CoreError {
     InvalidExport(String),
     #[error("RAW 显影失败：{0}")]
     Raw(String),
+    #[error("暂不支持这台相机的 RAW 文件：{0}。随附的 LibRaw 0.22.3 还不能正确解码这个型号，为避免显示错误的画面，已停止打开。")]
+    UnsupportedRawCamera(String),
     #[error("外部精修工具启动失败：{0}")]
     ExternalTool(String),
 }

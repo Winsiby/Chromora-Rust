@@ -67,6 +67,21 @@ fn raw_error(message: impl Into<String>) -> CoreError {
     CoreError::Raw(message.into())
 }
 
+// Status codes from native/raw_bridge.h; keep in sync.
+const NO_CAMERA_MATRIX: i32 = -2;
+const UNDECODABLE_DATA: i32 = -3;
+
+/// LibRaw opened the file but cannot really develop it (no colour data for the
+/// model, or its sensor data fails to decode); showing its output would be garbage.
+fn unsupported_camera(metadata: &RawMetadata) -> CoreError {
+    let make = metadata_text(&metadata.make).unwrap_or_default();
+    let model = metadata_text(&metadata.model).unwrap_or_default();
+    let camera = if model.is_empty() { make }
+        else if make.is_empty() || model.to_ascii_lowercase().starts_with(&make.to_ascii_lowercase()) { model }
+        else { format!("{make} {model}") };
+    CoreError::UnsupportedRawCamera(if camera.is_empty() { "未知型号".into() } else { camera })
+}
+
 pub fn libraw_path() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(directory) = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf)) {
@@ -96,6 +111,9 @@ pub(crate) fn decode_raw(path: &Path) -> CoreResult<DecodedImage> {
     // The C++ boundary validates dimensions/layout, catches library return codes,
     // and owns/frees LibRaw's internal allocations before returning.
     let status = unsafe { chromora_decode_raw(dll.as_ptr(), source.as_ptr(), &mut pointer, &mut width, &mut height, &mut metadata, message.as_mut_ptr(), message.len()) };
+    if status == NO_CAMERA_MATRIX || status == UNDECODABLE_DATA {
+        return Err(unsupported_camera(&metadata));
+    }
     if status != 0 {
         return Err(raw_error(unsafe { CStr::from_ptr(message.as_ptr()) }.to_string_lossy()));
     }
@@ -152,6 +170,21 @@ mod tests {
         let jpeg = dir.path().join("real.jpg");
         std::fs::write(&jpeg, b"\xff\xd8\xff\xe0").unwrap();
         assert!(!looks_like_raw_file(&jpeg));
+    }
+
+    #[test]
+    fn unsupported_camera_error_names_the_model_once() {
+        let named = |make: &str, model: &str| {
+            let mut metadata = RawMetadata::default();
+            set_text(&mut metadata.make, make);
+            set_text(&mut metadata.model, model);
+            match unsupported_camera(&metadata) { CoreError::UnsupportedRawCamera(camera) => camera, other => panic!("{other:?}") }
+        };
+        assert_eq!(named("Nikon", "Z5_2"), "Nikon Z5_2");
+        assert_eq!(named("Canon", "Canon EOS R1"), "Canon EOS R1");
+        assert_eq!(named("", ""), "未知型号");
+        let message = CoreError::UnsupportedRawCamera("Nikon Z5_2".into()).to_string();
+        assert!(message.contains("Nikon Z5_2") && message.contains("暂不支持"));
     }
 
     #[test]

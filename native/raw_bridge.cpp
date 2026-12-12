@@ -39,8 +39,28 @@ static void copy_metadata(const libraw_data_t *raw, ChromoraRawMetadata *metadat
     if (raw->sizes.flip > 0 && raw->sizes.flip < 8) metadata->orientation = orientation[raw->sizes.flip];
 }
 
+// LibRaw reports corrupt or undecodable sensor data through this callback but
+// still returns success, so record it instead of letting it print to stderr.
+struct DataErrorRecord { int count; };
+static void record_data_error(void *data, const char *, const INT64) {
+    ++static_cast<DataErrorRecord *>(data)->count;
+}
+
+// True when LibRaw has no colour matrix for a non-DNG camera: rgb_cam stays the
+// identity it was initialised with, so the output colours would be meaningless.
+static bool lacks_camera_matrix(const libraw_data_t *raw) {
+    if (raw->idata.dng_version || raw->idata.colors != 3 || raw->idata.is_foveon) return false;
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 3; ++column)
+            if (raw->color.rgb_cam[row][column] != (row == column ? 1.0f : 0.0f)) return false;
+    return true;
+}
+
 // The only ABI touching LibRaw structs is compiled against the bundled DLL's
 // exact headers. Rust receives an owned RGB16 buffer, never a LibRaw struct.
+// Returns 0 on success, -1 on failure (message in `error`),
+// CHROMORA_RAW_UNDECODABLE_DATA or CHROMORA_RAW_NO_CAMERA_MATRIX when the camera
+// is not really supported (metadata still filled so Rust can name the model).
 extern "C" int chromora_decode_raw(const wchar_t *dll_path, const wchar_t *source,
     unsigned short **pixels, unsigned int *width, unsigned int *height,
     ChromoraRawMetadata *metadata, char *error, size_t error_capacity) {
@@ -61,6 +81,7 @@ extern "C" int chromora_decode_raw(const wchar_t *dll_path, const wchar_t *sourc
     LOAD_PROC(libraw_dcraw_clear_mem);
     LOAD_PROC(libraw_close);
     LOAD_PROC(libraw_strerror);
+    LOAD_PROC(libraw_set_dataerror_handler);
 #undef LOAD_PROC
     if (libraw_versionNumber_p() != LIBRAW_VERSION) return fail("LibRaw DLL/header version mismatch; expected 0.22.3.");
     libraw_data_t *raw = libraw_init_p(0);
@@ -72,10 +93,21 @@ extern "C" int chromora_decode_raw(const wchar_t *dll_path, const wchar_t *sourc
     raw->params.output_color = 1; // sRGB, matching the former rawpy path.
     raw->params.gamm[0] = 1.0 / 2.4;
     raw->params.gamm[1] = 12.92;
+    DataErrorRecord data_errors{0};
+    libraw_set_dataerror_handler_p(raw, record_data_error, &data_errors);
     int status = libraw_open_wfile_p(raw, source);
     if (!status) copy_metadata(raw, metadata);
+    if (!status && lacks_camera_matrix(raw)) {
+        fail("LibRaw has no colour data for this camera model.");
+        return CHROMORA_RAW_NO_CAMERA_MATRIX;
+    }
     if (!status) status = libraw_unpack_p(raw);
-    if (!status) status = libraw_dcraw_process_p(raw);
+    if (status) return fail(libraw_strerror_p(status));
+    if (data_errors.count) {
+        fail("LibRaw could not decode this file's sensor data.");
+        return CHROMORA_RAW_UNDECODABLE_DATA;
+    }
+    status = libraw_dcraw_process_p(raw);
     if (status) return fail(libraw_strerror_p(status));
     int memory_status = 0;
     libraw_processed_image_t *image = libraw_dcraw_make_mem_image_p(raw, &memory_status);

@@ -51,8 +51,12 @@ pub(crate) fn decode_source_with_pipeline(path: &Path, pipeline: ColorPipeline) 
     // renamed to .JPG). Only after standard decoding has genuinely failed, let
     // LibRaw inspect a file whose container signature still looks like a RAW.
     if super::raw::looks_like_raw_file(path) {
-        if let Ok(raw) = super::raw::decode_raw(path) {
-            return Ok(raw);
+        match super::raw::decode_raw(path) {
+            Ok(raw) => return Ok(raw),
+            // LibRaw recognised the camera but cannot develop it: that is the
+            // real reason, and far clearer than the TIFF decoder's tag error.
+            Err(error @ CoreError::UnsupportedRawCamera(_)) => return Err(error),
+            Err(_) => {}
         }
     }
     decoded
