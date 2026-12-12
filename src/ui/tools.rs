@@ -176,27 +176,59 @@ impl Workbench {
             .into_any_element()
     }
     pub(super) fn crop_editor(&self,cx:&mut Context<Self>)->AnyElement{
-        let active=self.snapshot.crop_editing;let mut body=div().flex().flex_col().gap(px(12.)).child(section_title("裁剪与旋转"));
-        let g=&self.snapshot.settings.geometry;let geometry_changed=g.crop.is_some()||g.quarter_turns!=0||g.straighten_degrees.abs()>0.05;
-        if !active{return body.child(div().text_sm().text_color(theme::muted()).child("裁剪、旋转和拉直均可在工程中继续修改。"))
-            .child(div().id("begin-crop").px(px(10.)).py(px(9.)).border_1().border_color(theme::paper()).cursor_pointer().child("编辑构图")
-                .on_click(cx.listener(|this,_,w,cx|{if !this.enabled()||!this.commit_pending_input(w,cx){return;}this.tools.crop=Some(this.snapshot.settings.geometry.crop.unwrap_or_default());this.dispatch(AppAction::BeginEdit,w,cx);this.dispatch(AppAction::SetCropEditing(true),w,cx);cx.notify();})))
-            .child(action_button("reset-geometry","恢复原构图",self.enabled()&&geometry_changed,false,AppAction::ResetGeometry,self.on_action.clone())).into_any_element();}
-        body=body.child(div().text_xs().text_color(theme::muted()).child("拖出裁剪框，框内拖动可移动"))
-            .child(div().text_xs().text_color(theme::muted()).child("Enter 确认，Esc 取消"));
-        let mut ratios=div().flex().flex_wrap().gap(px(5.));
-        let (sw,sh)=self.snapshot.source_size.unwrap_or((1,1));let (gw,gh)=output_dimensions(sw,sh,&self.visible_geometry());
-        for (id,label,ratio)in[("free","自由",None),("original","原比例",Some(gw as f32/gh.max(1)as f32)),("square","1:1",Some(1.)),("portrait","4:5",Some(0.8)),("photo","3:2",Some(1.5)),("wide","16:9",Some(16./9.))]{
-            ratios=ratios.child(div().id(SharedString::from(format!("crop-ratio-{id}"))).px(px(7.)).py(px(5.)).border_1().border_color(if this_ratio(self.tools.ratio,ratio){theme::paper()}else{theme::edge()}).cursor_pointer().child(label)
-                .on_click(cx.listener(move|this,_,w,cx|{if !this.commit_pending_input(w,cx){return;}this.tools.ratio=ratio;this.tools.crop=Some(centered_ratio(ratio,gw,gh));cx.notify();})));
+        let active=self.snapshot.crop_editing;let enabled=self.enabled();
+        let mut body=div().flex().flex_col().gap(px(12.)).child(section_title("裁剪与旋转"));
+        let g=self.snapshot.settings.geometry;let geometry_changed=g.crop.is_some()||g.quarter_turns!=0||g.straighten_degrees.abs()>0.05;
+        // Ratio, rotation and straighten sit on the panel from the start: a ratio opens the crop box,
+        // rotation and straighten apply at once. Only dragging the box needs the editing state.
+        if active{
+            body=body.child(div().text_xs().text_color(theme::muted()).child("拖出裁剪框，框内拖动可移动"))
+                .child(div().text_xs().text_color(theme::muted()).child("Enter 确认，Esc 取消"));
+        }else{
+            body=body.child(div().text_xs().text_color(theme::muted()).child("选择比例即可开始裁剪"))
+                .child(div().text_xs().text_color(theme::muted()).child("旋转和拉直立即生效，可撤销"));
         }
-        body=body.child(ratios).child(div().flex().gap(px(7.))
-            .child(div().id("rotate-left").px(px(9.)).py(px(7.)).border_1().border_color(theme::edge()).cursor_pointer().child("↶ 90°").on_click(cx.listener(|this,_,w,cx|this.rotate_crop(3,w,cx))))
-            .child(div().id("rotate-right").px(px(9.)).py(px(7.)).border_1().border_color(theme::edge()).cursor_pointer().child("↷ 90°").on_click(cx.listener(|this,_,w,cx|this.rotate_crop(1,w,cx)))));
-        body=body.child(self.numeric_control("straighten","拉直角度",self.snapshot.settings.geometry.straighten_degrees,-15.,15.,0.1,0.,true,InputTarget::Straighten,cx));
-        body.child(div().flex().gap(px(7.))
-            .child(div().id("confirm-crop").px(px(10.)).py(px(8.)).bg(theme::well()).border_1().border_color(theme::paper()).cursor_pointer().child("确认构图").on_click(cx.listener(|this,_,w,cx|this.finish_crop(true,w,cx))))
-            .child(div().id("cancel-crop").px(px(10.)).py(px(8.)).border_1().border_color(theme::edge()).cursor_pointer().child("取消").on_click(cx.listener(|this,_,w,cx|this.finish_crop(false,w,cx))))).into_any_element()
+        let (sw,sh)=self.snapshot.source_size.unwrap_or((1,1));let (gw,gh)=output_dimensions(sw,sh,&g.without_crop());
+        let mut ratios=div().flex().flex_wrap().gap(px(5.));
+        for (id,label,ratio)in[("free","自由",None),("original","原比例",Some(gw as f32/gh.max(1)as f32)),("square","1:1",Some(1.)),("portrait","4:5",Some(0.8)),("photo","3:2",Some(1.5)),("wide","16:9",Some(16./9.))]{
+            let selected=active&&this_ratio(self.tools.ratio,ratio);
+            ratios=ratios.child(div().id(SharedString::from(format!("crop-ratio-{id}"))).px(px(7.)).py(px(5.)).border_1()
+                .border_color(if selected{theme::accent()}else{theme::edge()}).when(selected,|d|d.bg(theme::elevated()))
+                .text_color(if !enabled{theme::faint()}else if selected{theme::accent()}else{theme::text()}).when(enabled,|d|d.cursor_pointer()).child(label)
+                .on_click(cx.listener(move|this,_,w,cx|{
+                    if !this.enabled()||!this.commit_pending_input(w,cx){return;}
+                    this.tools.ratio=ratio;
+                    if this.snapshot.crop_editing{this.tools.crop=Some(centered_ratio(ratio,gw,gh));cx.notify();}
+                    else{let crop=if ratio.is_none(){this.snapshot.settings.geometry.crop.unwrap_or_default()}else{centered_ratio(ratio,gw,gh)};this.begin_crop(crop,w,cx);}
+                })));
+        }
+        let mut rotate=div().flex().gap(px(7.));
+        for (id,label,turns) in [("rotate-left","↶ 90°",3u8),("rotate-right","↷ 90°",1u8)]{
+            rotate=rotate.child(div().id(id).px(px(9.)).py(px(7.)).border_1().border_color(theme::edge())
+                .text_color(if enabled{theme::text()}else{theme::faint()}).when(enabled,|d|d.cursor_pointer()).child(label)
+                .on_click(cx.listener(move|this,_,w,cx|{if !this.enabled(){return;}if this.snapshot.crop_editing{this.rotate_crop(turns,w,cx);}else{this.rotate_photo(turns,w,cx);}})));
+        }
+        body=body.child(ratios).child(rotate)
+            .child(self.numeric_control("straighten","拉直角度",g.straighten_degrees,-15.,15.,0.1,0.,enabled,InputTarget::Straighten,cx));
+        if active{
+            body.child(div().flex().gap(px(7.))
+                .child(div().id("confirm-crop").px(px(10.)).py(px(8.)).bg(theme::well()).border_1().border_color(theme::paper()).cursor_pointer().child("确认构图").on_click(cx.listener(|this,_,w,cx|this.finish_crop(true,w,cx))))
+                .child(div().id("cancel-crop").px(px(10.)).py(px(8.)).border_1().border_color(theme::edge()).cursor_pointer().child("取消").on_click(cx.listener(|this,_,w,cx|this.finish_crop(false,w,cx))))).into_any_element()
+        }else{
+            body.child(div().id("begin-crop").px(px(10.)).py(px(9.)).flex().items_center().justify_center().border_1()
+                    .border_color(if enabled{theme::paper()}else{theme::edge()}).text_color(if enabled{theme::text()}else{theme::faint()}).when(enabled,|d|d.cursor_pointer()).child("调整裁剪框")
+                    .on_click(cx.listener(|this,_,w,cx|{if !this.enabled()||!this.commit_pending_input(w,cx){return;}let crop=this.snapshot.settings.geometry.crop.unwrap_or_default();this.begin_crop(crop,w,cx);})))
+                .child(action_button("reset-geometry","恢复原构图",enabled&&geometry_changed,false,AppAction::ResetGeometry,self.on_action.clone())).into_any_element()
+        }
+    }
+    fn begin_crop(&mut self,crop:NormalizedRect,w:&mut Window,cx:&mut Context<Self>){
+        self.tools.crop=Some(crop);self.dispatch(AppAction::BeginEdit,w,cx);self.dispatch(AppAction::SetCropEditing(true),w,cx);cx.notify();
+    }
+    /// Outside crop editing a quarter turn applies at once (one undo step) and carries the crop with the photo.
+    fn rotate_photo(&mut self,turns:u8,w:&mut Window,cx:&mut Context<Self>){
+        if !self.commit_pending_input(w,cx){return;}
+        let mut g=self.snapshot.settings.geometry;g.quarter_turns=(g.quarter_turns+turns)%4;g.crop=g.crop.map(|r|rotate_crop_rect(r,turns));
+        self.dispatch(AppAction::SetGeometry(g),w,cx);cx.notify();
     }
     fn rotate_crop(&mut self,turns:u8,w:&mut Window,cx:&mut Context<Self>){if !self.commit_pending_input(w,cx){return;}let mut g=self.snapshot.settings.geometry;g.quarter_turns=(g.quarter_turns+turns)%4;let(sw,sh)=self.snapshot.source_size.unwrap_or((1,1));let(gw,gh)=output_dimensions(sw,sh,&g.without_crop());self.tools.crop=Some(centered_ratio(self.tools.ratio,gw,gh));self.dispatch(AppAction::RotateGeometry(turns),w,cx);cx.notify();}
     pub(super) fn finish_crop(&mut self,apply:bool,w:&mut Window,cx:&mut Context<Self>){
@@ -308,6 +340,13 @@ fn track_gradient(id:&str)->Option<(gpui::Rgba,gpui::Rgba)>{
     }
 }
 fn slider_value(p:Point<Pixels>,bounds:Bounds<Pixels>,min:f32,max:f32,step:f32)->f32{let f=((f32::from(p.x)-f32::from(bounds.origin.x))/f32::from(bounds.size.width).max(1.)).clamp(0.,1.);((min+f*(max-min))/step).round().mul_add(step,0.).clamp(min,max)}
+/// The crop rectangle after the photo turns `turns` quarter turns, using the same mapping
+/// `source_to_output` uses for `quarter_turns`, so the crop keeps framing the same content.
+fn rotate_crop_rect(r:NormalizedRect,turns:u8)->NormalizedRect{
+    let mut r=r;
+    for _ in 0..turns%4{r=NormalizedRect{x:(1.-r.y-r.height).max(0.),y:r.x,width:r.height,height:r.width};}
+    r
+}
 fn this_ratio(a:Option<f32>,b:Option<f32>)->bool{match(a,b){(None,None)=>true,(Some(a),Some(b))=>(a-b).abs()<0.001,_=>false}}
 fn inside(p:[f32;2],r:NormalizedRect)->bool{p[0]>=r.x&&p[0]<=r.x+r.width&&p[1]>=r.y&&p[1]<=r.y+r.height}
 fn centered_ratio(ratio:Option<f32>,w:u32,h:u32)->NormalizedRect{let Some(r)=ratio else{return NormalizedRect::default();};let n=r*h.max(1)as f32/w.max(1)as f32;let(cw,ch)=if n>1.{(1.,1./n)}else{(n,1.)};NormalizedRect{x:(1.-cw)/2.,y:(1.-ch)/2.,width:cw,height:ch}}
@@ -334,6 +373,22 @@ pub(super) fn paint_overlay(snapshot:&AppSnapshot,geometry:GeometrySettings,crop
 }
 
 #[cfg(test)]mod tests{use super::*;
+    #[test]fn rotating_the_crop_follows_the_photo(){
+        let close=|a:NormalizedRect,b:NormalizedRect|(a.x-b.x).abs()<1e-5&&(a.y-b.y).abs()<1e-5&&(a.width-b.width).abs()<1e-5&&(a.height-b.height).abs()<1e-5;
+        let r=NormalizedRect{x:0.1,y:0.2,width:0.3,height:0.4};
+        let cw=rotate_crop_rect(r,1);
+        assert!(close(cw,NormalizedRect{x:0.4,y:0.1,width:0.4,height:0.3}),"{cw:?}");
+        assert!(close(rotate_crop_rect(cw,3),r));
+        assert!(close(rotate_crop_rect(r,2),rotate_crop_rect(cw,1)));
+        assert_eq!(rotate_crop_rect(r,4),r);
+        // The rect's corners land where source_to_output sends them for one quarter turn.
+        let g=GeometrySettings{quarter_turns:1,..Default::default()};
+        for p in [[r.x,r.y],[r.x+r.width,r.y+r.height]]{
+            let q=source_to_output(p,1000,1000,&g);
+            assert!(q[0]>=cw.x-1e-4&&q[0]<=cw.x+cw.width+1e-4&&q[1]>=cw.y-1e-4&&q[1]<=cw.y+cw.height+1e-4,"{q:?} outside {cw:?}");
+        }
+    }
+
     #[test]fn numeric_drafts_validate_before_quantizing(){
         assert!((parse_numeric_input(" 0.53 ",-3.,3.,0.05).unwrap()-0.55).abs()<1e-6);
         assert_eq!(parse_numeric_input("-3",-3.,3.,0.05).unwrap(),-3.);
