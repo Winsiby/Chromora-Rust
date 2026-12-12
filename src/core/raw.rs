@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::{io::Read, path::{Path, PathBuf}};
 
 use image::{ColorType, ImageFormat, Rgb32FImage};
 
@@ -13,6 +13,20 @@ pub fn is_raw_path(path: &Path) -> bool {
             "fff" | "iiq" | "k25" | "kdc" | "mef" | "mos" | "mrw" | "nef" |
             "nrw" | "orf" | "pef" | "raf" | "raw" | "rw2" | "rwl" | "sr2" | "srf" | "srw" | "x3f")
     })
+}
+
+pub(crate) fn looks_like_raw_file(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false; };
+    let mut header = [0u8; 16];
+    let Ok(read) = file.read(&mut header) else { return false; };
+    let header = &header[..read];
+    // Camera RAW files are TIFF-based container variants. Ordinary TIFF images are
+    // decoded by the normal path first; this is only consulted after that failed.
+    if header.starts_with(b"II*\0") || header.starts_with(b"MM\0*") {
+        return true;
+    }
+    // Fujifilm RAF and Panasonic RW2 use distinct container signatures.
+    header.starts_with(b"FUJIFILM") || header.starts_with(b"IIU\0")
 }
 
 #[repr(C)]
@@ -120,6 +134,24 @@ mod tests {
         assert!(is_raw_path(Path::new("camera.RAF")));
         assert!(!is_raw_path(Path::new("edit.tif")));
         assert!(!is_raw_path(Path::new("edit.jpg")));
+    }
+
+    #[test]
+    fn raw_container_signatures_are_recognised_without_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, header) in [
+            ("little-endian.jpg", b"II*\0".as_slice()),
+            ("big-endian.jpg", b"MM\0*".as_slice()),
+            ("raf.jpg", b"FUJIFILM".as_slice()),
+            ("rw2.jpg", b"IIU\0".as_slice()),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, header).unwrap();
+            assert!(looks_like_raw_file(&path), "{name}");
+        }
+        let jpeg = dir.path().join("real.jpg");
+        std::fs::write(&jpeg, b"\xff\xd8\xff\xe0").unwrap();
+        assert!(!looks_like_raw_file(&jpeg));
     }
 
     #[test]
