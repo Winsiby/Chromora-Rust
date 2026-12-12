@@ -203,7 +203,7 @@ impl Workbench {
                 })));
         }
         let mut rotate=div().flex().gap(px(7.));
-        for (id,label,turns) in [("rotate-left","↶ 90°",3u8),("rotate-right","↷ 90°",1u8)]{
+        for (id,label,turns) in [("rotate-left","向左 90°",3u8),("rotate-right","向右 90°",1u8)]{
             rotate=rotate.child(div().id(id).px(px(9.)).py(px(7.)).border_1().border_color(theme::edge())
                 .text_color(if enabled{theme::text()}else{theme::faint()}).when(enabled,|d|d.cursor_pointer()).child(label)
                 .on_click(cx.listener(move|this,_,w,cx|{if !this.enabled(){return;}if this.snapshot.crop_editing{this.rotate_crop(turns,w,cx);}else{this.rotate_photo(turns,w,cx);}})));
