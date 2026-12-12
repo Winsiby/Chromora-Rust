@@ -55,6 +55,7 @@ pub struct AppSnapshot {
     pub crop_editing:bool, pub selected_mask:Option<usize>, pub mask_overlay:bool,
     pub progress:Option<OperationProgress>, pub can_cancel_operation:bool,
     pub diagnostics:Option<Arc<core::PreviewDiagnostics>>,
+    pub reset_notice:bool,
 }
 #[derive(Clone, Debug)]
 pub enum AppAction {
@@ -92,6 +93,8 @@ pub struct AppState {
     edit_dirty_before:Option<bool>,
     pub progress:Option<OperationProgress>, pub can_cancel_operation:bool,
     pub diagnostics:Option<Arc<core::PreviewDiagnostics>>,
+    /// 已重置全部 · 撤销 is showing in the status bar; the id lets a stale timer leave a newer notice alone.
+    pub reset_notice:bool, reset_notice_id:u64,
 }
 impl Default for AppState {
     fn default()->Self { Self { data_root:String::new(),documents:vec![],thumbnails:vec![],current_index:0,style_previews:BTreeMap::new(),
@@ -101,7 +104,7 @@ impl Default for AppState {
         busy:false,rendering:false,dirty:false,status:"就绪".into(),
         error:None,panel:"landscape",compare:false,split:50.,peeking:false,
         histories:vec![],crop_editing:false,selected_mask:None,mask_overlay:false,original_geometry:None,original_is_full:false,edit_dirty_before:None,
-        progress:None,can_cancel_operation:false,diagnostics:None } }
+        progress:None,can_cancel_operation:false,diagnostics:None,reset_notice:false,reset_notice_id:0 } }
 }
 impl AppState {
     fn current(&self)->Option<&PhotoDocument> { self.documents.get(self.current_index) }
@@ -122,7 +125,7 @@ impl AppState {
             can_undo:self.histories.get(self.current_index).is_some_and(EditHistory::can_undo),
             can_redo:self.histories.get(self.current_index).is_some_and(EditHistory::can_redo),
             crop_editing:self.crop_editing,selected_mask:self.selected_mask,mask_overlay:self.mask_overlay,
-            progress:self.progress.clone(),can_cancel_operation:self.can_cancel_operation,diagnostics:self.diagnostics.clone() }
+            progress:self.progress.clone(),can_cancel_operation:self.can_cancel_operation,diagnostics:self.diagnostics.clone(),reset_notice:self.reset_notice }
     }
 }
 #[derive(Clone,Copy)]
@@ -207,8 +210,8 @@ impl AppRoot {
             AppAction::EndEdit=>self.end_edit(cx),
             AppAction::CancelEdit=>self.cancel_edit(cx),
             AppAction::CancelOperation=>self.cancel_operation(cx),
-            AppAction::Undo=>self.apply_history(false,cx),
-            AppAction::Redo=>self.apply_history(true,cx),
+            AppAction::Undo=>{self.state.reset_notice=false;self.apply_history(false,cx);},
+            AppAction::Redo=>{self.state.reset_notice=false;self.apply_history(true,cx);},
             AppAction::SetGeometry(geometry)=>self.edit_settings(move|s|{s.geometry=geometry;Ok(())},cx),
             AppAction::SetMasks(masks)=>self.edit_settings(move|s|{s.masks=masks;Ok(())},cx),
             AppAction::SetCropEditing(value)=>{self.state.crop_editing=value;self.schedule_preview(true,cx);},
@@ -234,12 +237,14 @@ impl AppRoot {
             AppAction::SetCurve(channel,points)=>self.edit_settings(move|s|{s.curves.insert(channel,points);Ok(())},cx),
             AppAction::SetSkinRegion(region)=>self.edit_settings(move|s|{s.skin_region=region;Ok(())},cx),
             AppAction::Reset=>{
+                let before=self.state.current().map(EditState::capture);
                 self.begin_edit(cx);
                 if let Some(doc)=self.state.documents.get_mut(self.state.current_index){
                     if let Err(e)=core::set_lut(doc,None){self.finish_error(e.to_string(),cx);return;}
                 }
                 self.edit_settings(|s|{*s=AdjustmentSettings::default();Ok(())},cx);
                 self.end_edit(cx);
+                if before.is_some()&&before!=self.state.current().map(EditState::capture){self.show_reset_notice(cx);}
             },
             AppAction::ImportLut=>self.open_picker(PickerKind::Lut,cx),
             AppAction::SelectLut(path)=>self.select_lut(path,cx),
@@ -272,6 +277,7 @@ impl AppRoot {
         }
     }
     fn edit_settings(&mut self,edit:impl FnOnce(&mut AdjustmentSettings)->CoreResult<()>,cx:&mut Context<Self>) {
+        self.state.reset_notice=false;
         let Some(doc)=self.state.documents.get_mut(self.state.current_index) else{return;};
         let before=EditState::capture(doc);
         let mut settings=doc.settings.clone();
@@ -320,6 +326,15 @@ impl AppRoot {
         if let Some(history)=self.state.histories.get_mut(self.state.current_index){history.commit(&state);}
         self.state.edit_dirty_before=None;
         self.sync_workbench(cx);
+    }
+    /// Shows 已重置全部 · 撤销 in the status bar for a few seconds; a later edit, undo or photo switch hides it.
+    fn show_reset_notice(&mut self,cx:&mut Context<Self>){
+        self.state.reset_notice_id=self.state.reset_notice_id.wrapping_add(1);let id=self.state.reset_notice_id;
+        self.state.reset_notice=true;self.sync_workbench(cx);
+        cx.spawn(async move|root,cx|{
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _=root.update(cx,|r,cx|{if r.state.reset_notice&&r.state.reset_notice_id==id{r.state.reset_notice=false;r.sync_workbench(cx);}});
+        }).detach();
     }
     fn cancel_edit(&mut self,cx:&mut Context<Self>) {
         let state=self.state.histories.get_mut(self.state.current_index).and_then(EditHistory::cancel);
@@ -430,7 +445,7 @@ impl AppRoot {
         self.state.current_index=index;self.state.preview=None;self.state.original_preview=None;self.state.diagnostics=None;
         self.state.original_geometry=None;self.state.original_is_full=false;
         self.state.crop_editing=false;self.state.selected_mask=None;self.state.mask_overlay=false;
-        self.state.peeking=false;self.schedule_style_previews(cx,true);self.schedule_preview(true,cx);
+        self.state.peeking=false;self.state.reset_notice=false;self.schedule_style_previews(cx,true);self.schedule_preview(true,cx);
     }
     fn schedule_preview(&mut self,immediate:bool,cx:&mut Context<Self>) {
         if let Some(cancel)=self.render_cancel.take(){cancel.cancel();}
@@ -826,7 +841,7 @@ impl AppRoot {
         self.clear_operation_progress();
         self.state.documents.clear();self.state.thumbnails.clear();self.state.histories.clear();
         self.state.current_index=0;self.state.preview=None;self.state.original_preview=None;self.state.diagnostics=None;
-        self.state.rendering=false;self.state.crop_editing=false;self.state.selected_mask=None;self.state.peeking=false;self.state.compare=false;
+        self.state.rendering=false;self.state.crop_editing=false;self.state.selected_mask=None;self.state.peeking=false;self.state.compare=false;self.state.reset_notice=false;
         self.state.dirty=false;self.state.error=None;
         self.project_path=None;self.project_name="未命名工程".into();self.project_requires_save_as=false;
         self.state.status="就绪".into();

@@ -9,9 +9,25 @@ use crate::app::ZoomMode;
 
 /// Existing product wording: these packs are approximate, not official filters.
 pub const APPROXIMATE_STYLE_NOTE: &str =
-    "01–08为八款近似风格，00为撤去本包风格；它们不代表原厂官方滤镜或逐像素复刻。";
+    "八款为近似风格，「撤去本包风格」用于还原；它们不代表原厂官方滤镜或逐像素复刻。";
 
-pub const PARAMETER_STYLE_LABEL: &str = "参数风格";
+/// Shown name of a numbered style preset: "01_富士风格_Classic-Chrome_纪实" reads "Classic Chrome · 纪实".
+/// The number only orders the files and a "…风格" pack segment repeats the panel title.
+/// Names without a leading number are the user's own and are shown as they are.
+pub fn preset_display_name(stem: &str) -> String {
+    let stem = stem.trim();
+    let rest = match stem.split_once('_') {
+        Some((head, tail)) if !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) && !tail.is_empty() => tail,
+        _ => return stem.to_owned(),
+    };
+    let parts: Vec<&str> = rest.split('_').filter(|p| !p.is_empty()).collect();
+    let kept: Vec<String> = parts
+        .iter()
+        .filter(|p| !(parts.len() >= 3 && p.ends_with("风格")))
+        .map(|p| if p.is_ascii() { p.replace('-', " ") } else { (*p).to_owned() })
+        .collect();
+    if kept.is_empty() { stem.to_owned() } else { kept.join(" · ") }
+}
 pub const LUT_STYLE_LABEL: &str = "LUT";
 
 const MIN_ZOOM_PERCENT: f32 = 10.;
@@ -337,6 +353,15 @@ pub fn sample_lut(lut: &Lut3d, mut pixel: [f32; 3], strength: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preset_names_drop_numbers_and_the_pack_title() {
+        assert_eq!(preset_display_name("01_富士风格_Classic-Chrome_纪实"), "Classic Chrome · 纪实");
+        assert_eq!(preset_display_name("05_富士风格_Velvia_鲜艳风光"), "Velvia · 鲜艳风光");
+        assert_eq!(preset_display_name("03_富士风格_Nostalgic-Neg_暖金日常"), "Nostalgic Neg · 暖金日常");
+        assert_eq!(preset_display_name("00_撤去本包风格"), "撤去本包风格");
+        assert_eq!(preset_display_name("我的暖色_v2"), "我的暖色_v2");
+        assert_eq!(preset_display_name("12"), "12");
+    }
     use std::path::PathBuf;
 
     fn recipe(name: &str) -> PathBuf {
