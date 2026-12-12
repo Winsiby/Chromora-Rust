@@ -10,7 +10,7 @@ use super::{theme,photo_info::photo_info_panel};
 #[path="interaction.rs"] mod interaction;
 use tools::ToolState;
 use diagnostics::PixelSample;
-use interaction::{ChromeSpace, ZoomFrame, APPROXIMATE_STYLE_NOTE, LUT_STYLE_LABEL, PARAMETER_STYLE_LABEL};
+use interaction::{ChromeSpace, ZoomFrame, APPROXIMATE_STYLE_NOTE, LUT_STYLE_LABEL, preset_display_name};
 
 const INSET:f32=16.;
 const HSL_BANDS:[(&str,&str);8]=[("red","红"),("orange","橙"),("yellow","黄"),("green","绿"),("aqua","青"),("blue","蓝"),("purple","紫"),("magenta","洋红")];
@@ -71,7 +71,7 @@ impl Workbench {
         let handler=self.on_action.clone();window.defer(cx,move|window,app|handler(action,window,app));
     }
     fn enabled(&self)->bool{self.snapshot.image_size.is_some()&&!self.snapshot.busy}
-    fn top_bar(&self,merged:bool)->impl IntoElement + use<> {
+    fn top_bar(&self,merged:bool,fit_percent:Option<f32>)->impl IntoElement + use<> {
         let busy=self.snapshot.busy;let available=self.snapshot.image_size.is_some();
         div().h(px(theme::TOP_BAR_HEIGHT)).w_full().flex_shrink_0().flex().items_center().justify_between()
             .px(px(18.)).gap(px(12.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
@@ -86,11 +86,11 @@ impl Workbench {
             // On wide windows the canvas tools join the top bar, which gives the photo a whole extra row.
             .when(merged,|bar|bar.child(div().flex().flex_shrink_0().items_center().gap(px(14.))
                 .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(theme::edge()))
-                .child(self.zoom_tools()).child(self.history_tools())))
+                .child(self.zoom_tools(fit_percent)).child(self.history_tools())))
             .child(div().flex().flex_1().min_w_0().items_center().justify_end().gap(px(10.))
                 .child(div().max_w(px(200.)).min_w_0().flex().flex_col().gap(px(3.)).text_size(px(11.)).text_color(theme::muted())
-                    .child(div().truncate().text_color(theme::text()).child(self.snapshot.project_name.clone()))
-                    .when_some(self.snapshot.image_name.clone(),|d,name|d.child(div().truncate().child(name))))
+                    .child(div().truncate().text_color(theme::text()).child(ellipsize(&self.snapshot.project_name,198.,11.)))
+                    .when_some(self.snapshot.image_name.clone(),|d,name|d.child(div().truncate().child(ellipsize(&name,198.,11.)))))
                 .when(self.snapshot.dirty,|d|d.child(div().flex().flex_shrink_0().items_center().gap(px(5.))
                     .child(div().w(px(5.)).h(px(5.)).rounded(px(3.)).bg(theme::accent()))
                     .child(div().text_size(px(10.)).text_color(theme::muted()).child("未保存"))))
@@ -104,6 +104,8 @@ impl Workbench {
         }
         let mut rail=div().w(px(theme::TOOL_RAIL_WIDTH)).h_full().flex_shrink_0().flex().flex_col().items_center().gap(px(5.)).py(px(15.))
             .bg(theme::shell()).border_r_1().border_color(theme::edge());
+        // The filter presets live on 风格; the count tells people there is something there.
+        let style_count=self.snapshot.presets.iter().filter(|p|!p.portrait).count();
         for (id,label) in [("landscape","调色"),("portrait","人像"),("styles","风格"),("crop","构图"),("masks","局部"),("project","项目"),("info","信息")] {
             let selected=self.snapshot.panel==id;
             let click=self.on_action.clone();let keyboard=self.on_action.clone();
@@ -112,7 +114,7 @@ impl Workbench {
                 .text_color(if selected{theme::text()}else{theme::muted()})
                 .when(selected,|d|d.bg(theme::elevated()).border_l_2().border_color(theme::accent()))
                 .hover(|d|d.bg(theme::elevated()).text_color(theme::text())).focus(|d|d.bg(theme::hover()))
-                .child(tool_icon(id,selected)).child(label)
+                .child(tool_icon(id,selected)).child(if id=="styles"&&style_count>0{format!("{label} · {style_count}")}else{label.to_owned()})
                 .on_click(move|_,w,cx|click(AppAction::SetPanel(id),w,cx))
                 .on_key_down(move|event,w,cx|{if !event.is_held&&matches!(event.keystroke.key.as_str(),"enter"|"return"|"space"|" "){cx.stop_propagation();keyboard(AppAction::SetPanel(id),w,cx);}}));
         }
@@ -121,14 +123,14 @@ impl Workbench {
         }))).into_any_element()
     }
 
-    fn zoom_tools(&self)->gpui::Div {
+    fn zoom_tools(&self,fit_percent:Option<f32>)->gpui::Div {
         let enabled=self.snapshot.preview.is_some();
         let (fit,actual,double)=interaction::zoom_button_flags(&self.snapshot.zoom);
         div().flex().items_center().gap(px(3.)).min_w_0()
             .child(action_button("zoom-fit","适合",enabled,fit,AppAction::SetZoom(ZoomMode::Fit),self.on_action.clone()))
             .child(action_button("zoom-100","100%",enabled,actual,AppAction::SetZoom(ZoomMode::Actual),self.on_action.clone()))
             .child(action_button("zoom-200","200%",enabled,double,AppAction::SetZoom(ZoomMode::Percent(200.)),self.on_action.clone()))
-            .when_some(interaction::zoom_readout(&self.snapshot.zoom),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label)))
+            .when_some(interaction::zoom_readout(&self.snapshot.zoom,fit_percent),|row,label|row.child(div().flex_shrink_0().px(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(label)))
     }
     fn history_tools(&self)->gpui::Div {
         let enabled=self.snapshot.preview.is_some();
@@ -142,12 +144,20 @@ impl Workbench {
             .child(action_button("reset-photo","重置全部",self.enabled()&&!self.snapshot.crop_editing,false,AppAction::Reset,self.on_action.clone()))
     }
     /// Own row for the canvas tools, used only when the window is too narrow to put them in the top bar.
-    fn canvas_header(&self)->impl IntoElement + use<> {
+    fn canvas_header(&self,fit_percent:Option<f32>)->impl IntoElement + use<> {
         div().h(px(theme::CANVAS_HEADER_HEIGHT)).flex_shrink_0().w_full().flex().items_center().justify_between().px(px(16.))
             .gap(px(8.)).bg(theme::shell()).border_b_1().border_color(theme::edge())
-            .child(self.zoom_tools()).child(self.history_tools())
+            .child(self.zoom_tools(fit_percent)).child(self.history_tools())
     }
 
+    /// What 适合 works out to right now (e.g. 63%), using the same layout math as the canvas.
+    fn fit_zoom_percent(&self,window:&Window)->Option<f32>{
+        if self.snapshot.preview.is_none(){return None;}
+        let (width,height)=self.snapshot.image_size?;
+        let viewport=window.viewport_size();
+        let fitted=display_size(width,height,ZoomMode::Fit,window.scale_factor(),f32::from(viewport.width),f32::from(viewport.height),self.chrome_space(window)).0;
+        Some(interaction::effective_zoom_percent(width,&ZoomMode::Fit,window.scale_factor(),fitted))
+    }
     fn canvas_area(&self,window:&Window,cx:&mut Context<Self>,pending:Option<PendingZoom>)->impl IntoElement + use<> {
         let mut area=div().id("photo-area").relative().flex().flex_col().flex_1().min_w_0().min_h_0().bg(theme::canvas());
         let mut viewport=div().id("preview-pan").flex().flex_1().min_w_0().min_h_0().overflow_scroll().track_scroll(&self.preview_scroll).p(px(theme::PREVIEW_PADDING));
@@ -248,7 +258,7 @@ impl Workbench {
                         .border_1().border_color(if selected{theme::accent()}else{theme::edge()}).rounded(px(5.)).bg(if selected{theme::elevated()}else{theme::well()})
                         .cursor_pointer().hover(|s|s.bg(theme::elevated()))
                         .child(img(ImageSource::Render(photo.preview.clone())).w_full().h(px(56.)).object_fit(ObjectFit::Contain))
-                        .child(div().text_size(px(10.)).truncate().text_color(if selected{theme::text()}else{theme::muted()}).child(format!("{}{}",if photo.adjusted{"● "}else{""},photo.name)))
+                        .child(div().text_size(px(10.)).truncate().text_color(if selected{theme::text()}else{theme::muted()}).child(ellipsize(&format!("{}{}",if photo.adjusted{"● "}else{""},photo.name),100.,10.)))
                         .on_click(move|_,w,cx|action(AppAction::SelectPhoto(index),w,cx))
                 }))).into_any_element()
     }
@@ -291,7 +301,9 @@ impl Workbench {
             },
             "portrait"=>{
                 body=body.child(section_title("皮肤区域"))
-                    .child(div().text_xs().text_color(theme::muted()).child("先拖出皮肤区域，再调整。区域可使用方向键移动，Shift + 方向键调整大小。"));
+                    // One short sentence per line: gpui 0.2.2 wraps without CJK line-start rules, so long hints broke before a comma.
+                    .child(div().text_xs().text_color(theme::muted()).child("先拖出皮肤区域，再调整"))
+                    .child(div().text_xs().text_color(theme::muted()).child("方向键移动区域，Shift + 方向键调整大小"));
                 let choose=div().id("choose-region").px(px(10.)).py(px(8.)).border_1().border_color(theme::paper()).cursor_pointer()
                     .child(if self.editing_region{"取消框选"}else{"框选皮肤区域"})
                     .on_click(cx.listener(|this,_,window,cx|{if this.snapshot.busy{return;}window.focus(&this.focus);this.editing_region=!this.editing_region;
@@ -301,24 +313,29 @@ impl Workbench {
                     body=body.child(div().id("confirm-region").px(px(10.)).py(px(8.)).bg(theme::well()).border_1().border_color(theme::edge()).cursor_pointer().child("确认区域（Enter）")
                         .on_click(cx.listener(|this,_,w,cx|this.commit_region(w,cx))));
                 }
-                body=body.child(action_button("clear-region","清除区域",self.enabled(),false,AppAction::SetSkinRegion(None),self.on_action.clone()));
+                body=body.child(action_button("clear-region","清除区域",self.enabled()&&self.snapshot.settings.skin_region.is_some(),false,AppAction::SetSkinRegion(None),self.on_action.clone()));
                 for(k,l)in[("blemishes","弱化瑕疵"),("smoothing","平滑皮肤"),("skinTone","均匀肤色"),("texture","保留纹理")]{
                     let value=self.snapshot.settings.value(k).unwrap_or(0.);
                     body=body.child(self.numeric_control(k,l,value,0.,100.,1.,0.,self.enabled()&&self.snapshot.settings.skin_region.is_some(),InputTarget::Global(k.into()),cx));
                 }body=body.child(self.preset_buttons(true));
             },
             "styles"=>{
+                // Say in words whether a LUT is applied; the old selected-looking 停用 LUT read like a primary action.
+                let lut_state=match self.snapshot.selected_lut.as_ref(){
+                    Some(path)=>format!("正在使用：{}",path.file_stem().unwrap_or_default().to_string_lossy()),
+                    None=>"未使用 LUT".to_owned()};
+                let has_lut=self.snapshot.selected_lut.is_some();
                 body=body.child(self.preset_buttons(false)).child(section_title("sRGB 3D LUT"))
-                    .child(div().text_xs().text_color(theme::muted()).child("选择滤镜后，可到“调色”继续微调。"))
-                    .child(div().text_xs().text_color(theme::muted()).child("基础调色 → 应用风格 → 成片微调"))
+                    // No .truncate() here: in this column gpui 0.2.2 caches a zero-width first measurement and draws nothing.
+                    .child(div().min_w_0().text_xs().text_color(if has_lut{theme::text()}else{theme::muted()}).child(ellipsize(&lut_state,290.,12.)))
                     .child(action_button("import-lut","导入 .cube",!self.snapshot.busy,false,AppAction::ImportLut,self.on_action.clone()))
-                    .child(action_button("no-lut","停用 LUT",self.enabled(),self.snapshot.selected_lut.is_none(),AppAction::SelectLut(None),self.on_action.clone()))
-                    .child(self.control("lutStrength","LUT 强度",0.,100.,1.,cx));
+                    .child(action_button("no-lut","停用 LUT",self.enabled()&&has_lut,false,AppAction::SelectLut(None),self.on_action.clone()))
+                    .when(has_lut,|b|b.child(self.control("lutStrength","LUT 强度",0.,100.,1.,cx)));
                 for (index,path) in self.snapshot.luts.iter().enumerate(){
                     let selected=self.snapshot.selected_lut.as_ref()==Some(path);let favorite=self.snapshot.favorites.contains(path);
                     let name=path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     body=body.child(div().flex().items_center().gap(px(5.)).min_w_0()
-                        .child(div().flex_1().min_w_0().child(self.style_row(format!("lut-{index}"),name,LUT_STYLE_LABEL,self.style_icon("lut",path),self.enabled(),selected,AppAction::SelectLut(Some(path.clone())))))
+                        .child(div().flex_1().min_w_0().child(self.style_row(format!("lut-{index}"),name,Some(LUT_STYLE_LABEL),self.style_icon("lut",path),self.enabled(),selected,AppAction::SelectLut(Some(path.clone())))))
                         .child(action_button(format!("fav-{index}"),if favorite{"★"}else{"☆"},true,favorite,AppAction::ToggleFavorite(path.clone()),self.on_action.clone())));
                 }
                 body=body.child(section_title("成片微调 · 风格之后"));
@@ -328,22 +345,19 @@ impl Workbench {
             "crop"=>{body=body.child(self.crop_editor(cx));},
             "masks"=>{body=body.child(self.mask_editor(cx));},
             "project"=>{
-                body=body.child(section_title("工程与交付"))
+                body=body.child(section_title("工程文件"))
                     .child(div().text_xs().text_color(theme::muted()).child(format!("数据目录：{}",self.snapshot.data_root)))
-                    .child(div().text_xs().text_color(theme::muted()).child(match self.snapshot.color_pipeline {
-                        Some(chromora::core::ColorPipeline::LegacySrgb)=>"当前照片：旧版色彩兼容。旧工程首次保存将另存新版。",
-                        Some(chromora::core::ColorPipeline::HqSrgb)=>"当前照片：0.6 高精度兼容。旧工程首次保存将另存新版。",
-                        Some(chromora::core::ColorPipeline::AccurateSrgb)=>"当前照片：0.7 精确 JPEG 解码与高精度转换。工作缓冲为 sRGB，导出可选广色域。",
-                        Some(chromora::core::ColorPipeline::FloatSrgb)=>"当前照片：0.8 浮点细节处理。工作缓冲为 sRGB，导出可选广色域。",
-                        None=>"新导入照片使用高精度色彩转换。",
-                    }))
+                    // The pipeline version now lives on 信息 (处理版本); only the save-as reminder for old projects stays here.
+                    .when(matches!(self.snapshot.color_pipeline,Some(chromora::core::ColorPipeline::LegacySrgb|chromora::core::ColorPipeline::HqSrgb)),
+                        |d|d.child(div().text_xs().text_color(theme::muted()).child("旧工程首次保存将另存新版。")))
                     .child(div().text_xs().text_color(theme::muted()).child("工程保存所有照片的参数和风格引用。使用文件名为工程命名。"))
+                    // Where the project lives (or that it doesn't yet) comes before the action that changes it.
+                    // Wraps instead of .truncate(): the path's tail is the useful part, and truncate draws only "…" here (gpui 0.2.2).
+                    .child(div().min_w_0().text_xs().text_color(theme::text()).child(self.snapshot.project_path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"尚未保存工程".into())))
                     .child(action_button("project-save-as","工程另存为…",self.enabled(),false,AppAction::SaveProjectAs,self.on_action.clone()));
-                body=body.child(div().text_xs().text_color(theme::muted()).child(self.snapshot.project_path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"尚未保存工程".into())))
-                    .child(section_title("导出设置"));
-                for formats in [[ExportFormat::Jpeg,ExportFormat::Png,ExportFormat::Tiff].as_slice(),[ExportFormat::Psd,ExportFormat::Patchy].as_slice()]{
-                    body=body.child(div().flex().gap(px(6.)).children(formats.iter().map(|&format|action_button(format!("format-{format:?}"),format.label(),!self.snapshot.busy,self.snapshot.export_format==format,AppAction::SetExportFormat(format),self.on_action.clone()))));
-                }
+                body=body.child(section_title("导出设置"));
+                // Patchy is a hand-off to another app, not a file format, so it gets its own button below.
+                body=body.child(div().flex().flex_wrap().gap(px(6.)).children([ExportFormat::Jpeg,ExportFormat::Png,ExportFormat::Tiff,ExportFormat::Psd].into_iter().map(|format|action_button(format!("format-{format:?}"),format.label(),!self.snapshot.busy,self.snapshot.export_format==format,AppAction::SetExportFormat(format),self.on_action.clone()))));
                 if matches!(self.snapshot.export_format,ExportFormat::Jpeg|ExportFormat::Png|ExportFormat::Tiff){
                     body=body.child(div().text_xs().text_color(theme::muted()).child("输出色彩空间"));
                     body=body.child(div().flex().flex_wrap().gap(px(6.)).children(chromora::core::ExportColorSpace::ALL.iter().map(|&space|action_button(format!("space-{}",space.label()),space.label(),!self.snapshot.busy,self.snapshot.export_options.color_space==space,AppAction::SetExportColorSpace(space),self.on_action.clone()))));
@@ -356,14 +370,23 @@ impl Workbench {
                     body=body.child(div().flex().gap(px(6.))
                         .child(action_button("size-original","原尺寸",!self.snapshot.busy,edge.is_none(),AppAction::SetExportLongEdge(None),self.on_action.clone()))
                         .child(action_button("size-limited","限制长边",!self.snapshot.busy,edge.is_some(),AppAction::SetExportLongEdge(Some(edge.unwrap_or(2048))),self.on_action.clone())));
-                    if let Some(edge)=edge{body=body.child(self.numeric_control("export-edge","长边像素",edge as f32,1.,30000.,1.,2048.,!self.snapshot.busy,InputTarget::ExportLongEdge,cx));}
-                    body=body.child(div().text_xs().text_color(theme::muted()).child("构图后等比缩小，不放大小图。"));
-                }else{body=body.child(div().text_xs().text_color(theme::muted()).child("PSD 与 Patchy 保留原尺寸。"));}
-                body=body.child(action_button("export-selected","导出当前照片…",self.enabled(),true,AppAction::Export(self.snapshot.export_format),self.on_action.clone()))
+                    if let Some(edge)=edge{body=body.child(self.numeric_control("export-edge","长边像素",edge as f32,1.,30000.,1.,2048.,!self.snapshot.busy,InputTarget::ExportLongEdge,cx))
+                        .child(div().text_xs().text_color(theme::muted()).child("构图后等比缩小，不放大小图。"));}
+                }else{body=body.child(div().text_xs().text_color(theme::muted()).child("PSD 保留原尺寸。"));}
+                body=body.child(action_button("export-selected",format!("导出当前照片 · {}…",self.snapshot.export_format.label()),self.enabled(),true,AppAction::Export(self.snapshot.export_format),self.on_action.clone()))
                     .child(action_button("export-all",format!("导出全部 {} 张…",self.snapshot.photos.len()),self.enabled()&&self.snapshot.export_format!=ExportFormat::Patchy,false,AppAction::ExportAll,self.on_action.clone()));
-                body=body.child(div().text_xs().text_color(theme::muted()).child("PNG 为 16 位无损输出。输出色彩空间可选 Display P3、Adobe RGB 或 ProPhoto RGB，超出色域的部分会被裁剪；PSD 与 Patchy 固定 sRGB。PSD 包含 Original 和 Edited 两个像素图层；调色参数及撤销历史保存在工程。Patchy 通过 16 位 TIFF 继续精修。"));
+                // One note for the chosen format instead of one paragraph covering all of them.
+                let note=match self.snapshot.export_format{
+                    ExportFormat::Png|ExportFormat::Tiff=>"16 位无损输出。选择广色域时，超出所选色域的部分会被裁剪。",
+                    ExportFormat::Psd=>"固定 sRGB。包含 Original（原图）和 Edited（调整后）两个像素图层；调色参数和撤销历史保存在工程里。",
+                    _=>"选择广色域时，超出所选色域的部分会被裁剪。",
+                };
+                body=body.child(div().text_xs().text_color(theme::muted()).child(note))
+                    .child(div().h(px(1.)).flex_shrink_0().bg(theme::edge()))
+                    .child(action_button("export-patchy","交给 Patchy 精修…",self.enabled(),false,AppAction::Export(ExportFormat::Patchy),self.on_action.clone()))
+                    .child(div().text_xs().text_color(theme::muted()).child("以 16 位 TIFF（sRGB、原尺寸）交给 Patchy 继续精修当前照片"));
             },
-            _=>{body=body.child(photo_info_panel(self.snapshot.photo_info.as_ref(),self.snapshot.image_size,self.snapshot.image_size.is_some()));}
+            _=>{body=body.child(photo_info_panel(self.snapshot.photo_info.as_ref(),self.snapshot.image_size,self.snapshot.image_size.is_some(),self.snapshot.color_pipeline.as_ref()));}
         }
         div().w(px(theme::INSPECTOR_WIDTH)).h_full().flex_shrink_0().flex().flex_col().min_h_0().bg(theme::panel()).border_l_1().border_color(theme::edge()).child(heading).child(body).into_any_element()
     }
@@ -395,17 +418,17 @@ impl Workbench {
             }
             if entries.is_empty(){list=list.child(div().text_xs().text_color(theme::muted()).child("此分组暂无预设，可用打开或保存添加。"));}
             for entry in entries{
-                let recent=self.snapshot.recent_presets.contains(&entry.path);
-                let name=format!("{}{}",if recent{"最近 · "}else{""},entry.name);
+                // Recent presets still sort first; the 最近 · prefix on every card said nothing.
+                let name=preset_display_name(&entry.name);
                 if portrait {
                     list=list.child(action_button(SharedString::from(format!("preset-{}",entry.path.display())),name,self.enabled(),false,AppAction::ApplyPreset(entry.path.clone(),portrait),self.on_action.clone()));
                 } else {
-                    list=list.child(self.style_row(format!("preset-{}",entry.path.display()),name,PARAMETER_STYLE_LABEL,self.style_icon("preset",&entry.path),self.enabled(),false,AppAction::ApplyPreset(entry.path.clone(),portrait)));
+                    list=list.child(self.style_row(format!("preset-{}",entry.path.display()),name,None,self.style_icon("preset",&entry.path),self.enabled(),false,AppAction::ApplyPreset(entry.path.clone(),portrait)));
                 }
             }
             body=body.child(list).child(action_button("refresh-presets","刷新预设目录",!self.snapshot.busy,false,AppAction::RefreshPresets,self.on_action.clone()));
         }
-        if let Some(name)=&self.snapshot.last_preset{body=body.child(div().text_xs().text_color(theme::muted()).child(format!("最近应用：{name}")));}
+        if let Some(name)=&self.snapshot.last_preset{body=body.child(div().text_xs().text_color(theme::muted()).child(format!("最近应用：{}",preset_display_name(name))));}
         body
     }
     fn color_copy_buttons(&self)->impl IntoElement + use<> {
@@ -548,7 +571,7 @@ impl Workbench {
         }
         swatch(self.swatch_colors(kind,path)).into_any_element()
     }
-    fn style_row(&self,id:impl Into<SharedString>,name:String,kind:&'static str,icon:AnyElement,enabled:bool,selected:bool,action:AppAction)->AnyElement {
+    fn style_row(&self,id:impl Into<SharedString>,name:String,kind:Option<&'static str>,icon:AnyElement,enabled:bool,selected:bool,action:AppAction)->AnyElement {
         let handler=self.on_action.clone();let key_handler=handler.clone();let key_action=action.clone();
         // The style list is a fixed-height column. A shrinkable row collapses to min_h, the
         // wrapped name paints outside that box, and the next row's frame covers it.
@@ -559,8 +582,8 @@ impl Workbench {
             .child(icon)
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                 .child(div().w_full().whitespace_normal().text_size(px(12.)).text_color(if enabled{theme::text()}else{theme::faint()}).child(name))
-                .child(div().flex().items_center()
-                    .child(div().px(px(5.)).py(px(1.)).rounded(px(3.)).border_1().border_color(theme::edge()).text_size(px(10.)).text_color(theme::muted()).child(kind))));
+                .when_some(kind,|column,kind|column.child(div().flex().items_center()
+                    .child(div().px(px(5.)).py(px(1.)).rounded(px(3.)).border_1().border_color(theme::edge()).text_size(px(10.)).text_color(theme::muted()).child(kind)))));
         if enabled {
             row=row.tab_stop(true).cursor_pointer()
                 .hover(|style|style.bg(theme::hover()).border_color(theme::faint()))
@@ -613,9 +636,10 @@ impl Render for Workbench {
         let pending=self.pending_zoom.take();
         let merged=toolbar_merged(window);
         let body=self.canvas_area(window,cx,pending);let inspector=self.inspector(cx);
-        let header=(!merged).then(||self.canvas_header());
+        let fit_percent=self.fit_zoom_percent(window);
+        let header=(!merged).then(||self.canvas_header(fit_percent));
         div().id("chromora-workbench").track_focus(&self.focus).size_full().flex().flex_col().font_family("Microsoft YaHei UI").text_size(px(13.)).text_color(theme::text()).bg(theme::shell())
-            .child(self.top_bar(merged)).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
+            .child(self.top_bar(merged,fit_percent)).child(div().flex().flex_1().min_h_0().min_w_0().child(self.tool_rail(cx))
                 .child(div().flex().flex_1().min_h_0().min_w_0().flex_col().children(header).child(body).child(self.filmstrip(cx))).child(inspector))
             .on_drop(cx.listener(|this,paths:&ExternalPaths,w,cx|{this.dispatch(AppAction::ImportPaths(paths.paths().to_vec()),w,cx);}))
             .on_key_down(cx.listener(|this,event:&gpui::KeyDownEvent,w,cx|{
@@ -669,7 +693,7 @@ fn action_button(id:impl Into<SharedString>,label:impl Into<SharedString>,enable
     let mut button=div().id(id.into()).h(px(32.)).px(px(11.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(5.)).border_1()
         // Disabled buttons sink into the shell with a half-strength border, so they no longer
         // read as "slightly grey but clickable" next to enabled ones.
-        .border_color(if !enabled{gpui::Rgba{a:0.45,..theme::edge()}}else if primary{theme::accent()}else if selected{theme::faint()}else{theme::edge()})
+        .border_color(if !enabled{gpui::Rgba{a:0.45,..theme::edge()}}else if primary||selected{theme::accent()}else{theme::edge()})
         .bg(if !enabled{theme::shell()}else if primary{theme::accent()}else if selected{theme::elevated()}else{theme::panel()})
         .text_size(px(11.)).font_weight(if primary{FontWeight::SEMIBOLD}else{FontWeight::NORMAL})
         .text_color(if !enabled{theme::faint()}else if primary{theme::canvas()}else if selected{theme::accent()}else{theme::text()}).child(div().min_w_0().truncate().child(label.into()));
@@ -703,6 +727,22 @@ fn tool_icon(kind:&'static str,selected:bool)->impl IntoElement {
 /// "1 张" for a single photo, "3 / 12" (current / total, 1-based) once there are several.
 fn filmstrip_count_label(current:usize,total:usize)->String{
     if total<=1 {format!("{total} 张")} else {format!("{} / {total}",current.min(total-1)+1)}
+}
+/// Conservative width of one character in em: CJK, full-width and symbol glyphs take a full em,
+/// everything else is counted at 0.6 em (wider than Segoe UI's average, so we cut early, never late).
+fn char_em(c:char)->f32{
+    let wide=matches!(c,'\u{1100}'..='\u{115F}'|'\u{2500}'..='\u{27BF}'|'\u{2E80}'..='\u{A4CF}'|'\u{AC00}'..='\u{D7A3}'|'\u{F900}'..='\u{FAFF}'|'\u{FE30}'..='\u{FE4F}'|'\u{FF00}'..='\u{FF60}'|'\u{FFE0}'..='\u{FFE6}');
+    if wide{1.}else{0.6}
+}
+/// Ends `text` with … when it would not fit in `max_px` at `font_px`.
+/// gpui 0.2.2's `.truncate()` caches the first, unconstrained measurement of no-wrap text and then
+/// clips without an ellipsis (zed-industries/zed#59928), so labels are shortened before gpui sees them.
+fn ellipsize(text:&str,max_px:f32,font_px:f32)->String{
+    let total:f32=text.chars().map(char_em).sum::<f32>()*font_px;
+    if total<=max_px{return text.to_owned();}
+    let budget=max_px-font_px;let mut used=0.;let mut out=String::new();
+    for c in text.chars(){let w=char_em(c)*font_px;if used+w>budget{break;}used+=w;out.push(c);}
+    out.push('…');out
 }
 #[derive(Clone,Copy,PartialEq,Debug)]enum Chevron{Left,Right,Up,Down}
 /// Drawn with paths like the rail icons, so it does not depend on a font having the glyph.
@@ -761,6 +801,22 @@ fn swatch(colors:Vec<[u8;3]>)->gpui::Div {
 }
 #[cfg(test)]mod tests{
     use super::*;
+    fn estimated_px(s:&str,font:f32)->f32{s.chars().map(char_em).sum::<f32>()*font}
+    #[test]fn ellipsize_keeps_short_labels_untouched(){
+        assert_eq!(ellipsize("IMG_6922.JPG",100.,10.),"IMG_6922.JPG");
+        assert_eq!(ellipsize("未命名工程",198.,11.),"未命名工程");
+    }
+    #[test]fn ellipsize_cuts_long_labels_with_an_ellipsis_that_fits(){
+        let long="● 1022_Adobe_DNG_Converter_Canon_EOS_5D_Mark_III.dng";
+        let cut=ellipsize(long,100.,10.);
+        assert!(cut.ends_with('…'));assert!(cut.starts_with("● 1022_"));
+        assert!(estimated_px(&cut,10.)<=100.+10.*0.6,"{cut} too wide");
+    }
+    #[test]fn ellipsize_counts_cjk_as_full_width(){
+        let cut=ellipsize("非常非常非常非常长的中文工程名称",100.,10.);
+        assert!(cut.ends_with('…'));
+        assert!(cut.chars().count()<=10,"{cut}");
+    }
     #[test]fn fixed_zoom_preserves_device_pixel_size_across_windows_dpi(){for dpi in [1.,1.25,1.5,2.]{let(w,h)=preview_logical_size(1600,1000,ZoomMode::Actual,dpi).unwrap();assert!((w*dpi-1600.).abs()<0.01);assert!((h*dpi-1000.).abs()<0.01);}}
     #[test]fn fit_grows_when_chrome_collapses(){
         let full=ChromeSpace{rail:theme::TOOL_RAIL_WIDTH,inspector:theme::INSPECTOR_WIDTH,filmstrip:theme::FILMSTRIP_HEIGHT,header:theme::CANVAS_HEADER_HEIGHT};

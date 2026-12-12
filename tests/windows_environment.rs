@@ -271,6 +271,29 @@ fn concurrent_jpeg_exports_publish_one_complete_file_without_overwrite() {
     assert_eq!(image::open(&output).unwrap().to_rgb8().dimensions(), (32, 24));
 }
 
+/// Regression: moxcms used to stamp the current wall-clock second into every ICC
+/// header, so exporting the same document twice across a second boundary produced
+/// different bytes and the concurrent-export comparison failed intermittently.
+#[test]
+fn jpeg_exports_across_second_boundaries_stay_byte_identical() {
+    let temp = tempdir().unwrap();
+    let (_, doc) = make_document(temp.path());
+    for round in 0..3 {
+        let first = temp.path().join(format!("round_{round}_first.jpg"));
+        export_jpeg(&doc, &first, 96).unwrap();
+        let before = fs::read(&first).unwrap();
+        // Cross at least one wall-clock second so a timestamped header would change.
+        thread::sleep(std::time::Duration::from_millis(1_100));
+        let second = temp.path().join(format!("round_{round}_second.jpg"));
+        export_jpeg(&doc, &second, 96).unwrap();
+        let after = fs::read(&second).unwrap();
+        assert_eq!(
+            before, after,
+            "round {round}: identical documents must export byte-identical JPEGs across a second boundary"
+        );
+    }
+}
+
 #[test]
 fn project_save_must_reject_original_source_as_destination() {
     let temp = tempdir().unwrap();
