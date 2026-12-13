@@ -21,9 +21,9 @@ use windows_sys::Win32::{
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+            SDDL_REVISION_1,
         },
-        EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
+        EqualSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
         SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
@@ -31,10 +31,11 @@ use windows_sys::Win32::{
     },
     System::{
         Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+            PIPE_NOWAIT,
             PIPE_REJECT_REMOTE_CLIENTS, SetNamedPipeHandleState,
         },
-        Threading::{GetCurrentProcess, OpenProcessToken},
+        Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
 
@@ -72,11 +73,15 @@ impl Drop for Allocation {
 }
 
 fn with_sid<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
+    with_process_sid(unsafe { GetCurrentProcess() }, f)
+}
+
+fn with_process_sid<T>(process: windows_sys::Win32::Foundation::HANDLE, f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
     // SAFETY: process token handle is owned until its RAII guard is dropped;
     // the aligned backing storage remains alive while f borrows the SID.
     unsafe {
         let mut raw = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) == 0 {
+        if OpenProcessToken(process, TOKEN_QUERY, &mut raw) == 0 {
             return Err(io::Error::last_os_error());
         }
         let token = OwnedHandle::from_raw_handle(raw);
@@ -150,30 +155,24 @@ fn create(id: &str) -> io::Result<File> {
 }
 fn check_owner(pipe: &File) -> io::Result<()> {
     with_sid(|current| {
-        // SAFETY: the returned SID aliases the returned security descriptor.
-        // It is checked before the descriptor is freed.
-        unsafe {
-            let mut owner = null_mut();
-            let mut sd = null_mut();
-            let code = GetSecurityInfo(
-                pipe.as_raw_handle(),
-                SE_KERNEL_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &mut owner,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                &mut sd,
-            );
-            if code != 0 {
-                return Err(io::Error::from_raw_os_error(code as i32));
-            }
-            let _guard = Allocation(sd);
-            if owner.is_null() || EqualSid(owner, current) == 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            Ok(())
+        // Verify the process attached to this specific pipe before sending secrets.
+        let mut pid = 0;
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
         }
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful OpenProcess handle is exclusively owned here.
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        with_process_sid(process.as_raw_handle(), |server| {
+            if unsafe { EqualSid(server, current) } != 0 {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        })
     })
 }
 
@@ -389,9 +388,10 @@ mod tests {
     #[test]
     fn same_user_session_round_trip_and_replay() {
         let server = start().unwrap();
-        let request = json!({"action":"patch_draft","version":2,"request_id":"retry","photo_id":"p_1",
+        let msg = json!({"action":"patch_draft","version":2,"request_id":"retry","photo_id":"p_1",
             "workspace_id":server.workspace_id(),"base_revision":1,"add":{"blueSat":-8}});
-        let worker = thread::spawn(move || [send(&request), send(&request)]);
+        assert!(validate(&msg).is_ok(), "test request must reach the pipe");
+        let worker = thread::spawn(move || [request(&msg), request(&msg)]);
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut n = 0;
         while !worker.is_finished() && Instant::now() < deadline {
@@ -402,9 +402,9 @@ mod tests {
             thread::sleep(RETRY);
         }
         let results = worker.join().unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(n, 1, "round trip results: {results:?}");
         for reply in results {
-            assert_eq!(reply["status"], "draft_ready");
+            assert_eq!(reply.unwrap()["status"], "draft_ready");
         }
     }
 }
