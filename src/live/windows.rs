@@ -3,7 +3,7 @@
 use super::*;
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     mem::size_of,
     os::windows::{
         fs::OpenOptionsExt,
@@ -27,7 +27,7 @@ use windows_sys::Win32::{
         SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, GetDriveTypeW, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, GetDriveTypeW, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_ANONYMOUS,
     },
     System::{
         Pipes::{
@@ -194,11 +194,27 @@ fn read_all(
 ) -> io::Result<()> {
     while !bytes.is_empty() {
         running(end, stop)?;
-        match file.read(bytes) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => bytes = &mut bytes[n..],
-            Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => thread::sleep(RETRY),
-            Err(e) => return Err(e),
+        // Preserve the Win32 result. std::fs::File can convert a nonblocking
+        // pipe's no-data status to a zero-length read, which is not an EOF.
+        let mut received = 0;
+        let count = bytes.len().min(MAX_RESPONSE) as u32;
+        // SAFETY: the live synchronous pipe and the writable slice outlive ReadFile.
+        let ok = unsafe {
+            ReadFile(
+                file.as_raw_handle(), bytes.as_mut_ptr(), count, &mut received, null_mut(),
+            )
+        };
+        if ok == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_NO_DATA as i32) {
+                return Err(error);
+            }
+            thread::sleep(RETRY);
+        } else if received == 0 {
+            // Peer never sends a zero-byte frame; bound idle reads by the deadline.
+            thread::sleep(RETRY);
+        } else {
+            bytes = &mut bytes[received as usize..];
         }
     }
     Ok(())

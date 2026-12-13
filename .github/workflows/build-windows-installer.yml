@@ -16,6 +16,8 @@ jobs:
         with:
           toolchain: '1.89.0'
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Validate and build Windows binaries
         shell: pwsh
         run: |
