@@ -19,7 +19,7 @@ jobs:
       - name: Validate and build Windows binaries
         shell: pwsh
         run: |
-          & ./scripts/verify-native-hashes.ps1
+          pwsh -NoProfile -File ./scripts/verify-native-hashes.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --all-targets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
