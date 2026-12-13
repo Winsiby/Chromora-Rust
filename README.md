@@ -1,6 +1,6 @@
 # Chromora 0.10.2
 
-Windows x64 上的原生修图软件（Rust + GPUI），以及使用同一套引擎的本机命令 `photo_control`。`photo_control` 只读本地 JSON 文件，不监听网络，也不操作已经打开的桌面窗口。
+Windows x64 上的原生修图软件（Rust + GPUI），以及使用同一套引擎的本机命令 `photo_control`。`photo_control` 的 v1 文件模式仍独立运行。开发分支提供离线参考调色，也支持已授权的 Windows 工作台连接，不监听网络端口。
 
 产品版本和 Cargo 包版本都是 **0.10.2**。当前能力以本页和 [PARITY.md](PARITY.md) 顶部为准。0.x 发布说明已归档到 [docs/HISTORY.md](docs/HISTORY.md)，其中“RAW 尚未实现”“28 项测试”等句子描述的是当时的纵切片，不是现在的状态。
 
@@ -41,6 +41,8 @@ cargo build --locked --release --bin photo_control
 ```
 
 请求格式、预设和输出文件见 [docs/photo-control.md](docs/photo-control.md)。
+
+开发分支的 `match`、`live` 和 `mcp --stdio` 入口，以及「调色 → 参考调色…」和「项目 → 外部智能体」，参见同一份接口说明。现有已发布便携包不因源码更新而改变；请使用包含这些改动的新构建。
 
 ## 数据目录
 

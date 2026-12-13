@@ -1,6 +1,9 @@
 //! Local JSON command adapter around the same core used by the desktop editor.
-//! This does not listen on the network and does not control an already-running GUI.
-//! Usage: photo_control REQUEST.json
+//! The legacy and match commands are file-only. Live and MCP can contact an
+//! explicitly authorized local workspace, never an HTTP service.
+#[path = "photo_control/offline.rs"]
+mod offline;
+use chromora::live;
 use std::{collections::HashSet, ffi::OsStr, fs::{self, File, OpenOptions}, io::{BufWriter, Read, Write}, path::{Path, PathBuf}};
 
 use chromora::core::{self, AdjustmentSettings, ExportKind, ExportOptions, PhotoInfo, RenderCancellation, WorkspaceDocument, hex_lower};
@@ -138,12 +141,17 @@ fn photo_info(info: &PhotoInfo) -> Value {
     })
 }
 
-fn run(request_path: &Path) -> Result<Value> {
-    let request_path = request_path.canonicalize()?;
-    let input = File::open(&request_path)?;
+fn read_request(request_path: &Path) -> Result<Vec<u8>> {
+    let input = File::open(request_path)?;
     let mut bytes = Vec::new();
     input.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > 1024 * 1024 { return Err("request exceeds 1 MiB".into()); }
+    Ok(bytes)
+}
+
+fn run(request_path: &Path) -> Result<Value> {
+    let request_path = request_path.canonicalize()?;
+    let bytes = read_request(&request_path)?;
     let request: Request = serde_json::from_slice(&bytes)?;
     validate_request(&request)?;
     let base = request_path.parent().ok_or("request has no parent directory")?;
@@ -225,14 +233,17 @@ fn help_text() -> String {
 Chromora photo_control {version}
 
 用 JSON 请求调用本机修图引擎，生成预览、工程和可选成片。
-不监听网络端口，也不操作已经打开的桌面窗口。
+不监听网络端口。文件模式不会操作已打开的窗口；live 和 MCP 仅连接本机已授权的工作台。
 
 用法:
-  photo_control REQUEST.json
+  photo_control REQUEST.json         原有离线请求
+  photo_control match REQUEST.json   离线参考调色
+  photo_control live REQUEST.json    实时操作已授权窗口
+  photo_control mcp --stdio          MCP 服务器（标准输入输出）
   photo_control --help
 
 REQUEST.json 最大 1 MiB。其中的相对路径以请求文件所在目录为基准。
-output_dir 必须是尚不存在的目录。成功时把 JSON 写到标准输出，并写入该目录下的 response.json。
+离线 output_dir 必须是尚不存在的目录。成功时把 JSON 写到标准输出，并写入该目录下的 response.json。
 
 请求字段见仓库中的 docs/photo-control.md。
 ",
@@ -244,6 +255,28 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [arg] if is_help_arg(arg) => print!("{}", help_text()),
+        [command, argument] if command == "mcp" && argument == "--stdio" => {
+            if let Err(e) = live::mcp::serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+                eprintln!("MCP stdio: {e}");
+                std::process::exit(1);
+            }
+        }
+        [command, path] if command == "live" || command == "match" => {
+            let reply = if command == "live" {
+                let request = read_request(Path::new(path))
+                    .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?));
+                match request {
+                    Ok(value) => live::send(&value),
+                    Err(_) => live::error("INVALID_REQUEST", "Expected a readable JSON request up to 1 MiB."),
+                }
+            } else {
+                offline::run(Path::new(path)).unwrap_or_else(|e| {
+                    json!({"success":false,"code":"MATCH_FAILED","error":e.to_string()})
+                })
+            };
+            println!("{reply}");
+            if live::is_error(&reply) { std::process::exit(1); }
+        }
         [path] => match run(Path::new(path)) {
             Ok(response) => println!("{response}"),
             Err(error) => {

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use chromora::{core::{self, AdjustmentSettings, CoreError, CoreResult, PhotoDocument,
     PhotoInfo, SkinRegion, WorkspaceDocument}, paths::StoragePaths};
 use crate::ui::workbench::Workbench;
+pub mod reference;
 #[path = "edit_history.rs"] mod edit_history;
 use edit_history::{EditHistory, EditState};
 use chromora::core::{GeometrySettings, LocalMask};
@@ -36,6 +37,7 @@ pub struct Preferences {
 }
 #[derive(Clone)]
 pub struct AppSnapshot {
+    pub reference:reference::View,
     pub data_root:String,
     pub project_name:String, pub project_path:Option<PathBuf>,
     pub presets:Vec<core::PresetEntry>, pub recent_presets:Vec<PathBuf>, pub presets_open:bool,
@@ -59,6 +61,7 @@ pub struct AppSnapshot {
 }
 #[derive(Clone, Debug)]
 pub enum AppAction {
+    Reference(reference::Action),
     OpenImage, OpenFolder, ImportPaths(Vec<PathBuf>), OpenProject, SaveProject, SaveProjectAs,
     Export(ExportFormat), SetValue(String,f32), SetCurve(String,Vec<[f32;2]>),
     SetSkinRegion(Option<SkinRegion>), SetZoom(ZoomMode), SelectPhoto(usize), ClearPhotos,
@@ -74,9 +77,10 @@ pub enum AppAction {
 }
 pub type ActionHandler = Rc<dyn Fn(AppAction,&mut Window,&mut App)>;
 #[derive(Clone,Debug)]
-pub enum InputTarget { Global(String), Local(usize,String), Straighten, Feather(usize), Name(usize), ExportQuality, ExportLongEdge }
+pub enum InputTarget { ReferenceStrength, Global(String), Local(usize,String), Straighten, Feather(usize), Name(usize), ExportQuality, ExportLongEdge }
 
 pub struct AppState {
+    reference:reference::State,
     pub data_root:String,
     pub project_name:String, pub project_path:Option<PathBuf>,
     pub presets:Vec<core::PresetEntry>, pub presets_open:bool, pub last_preset:Option<String>,
@@ -97,7 +101,7 @@ pub struct AppState {
     pub reset_notice:bool, reset_notice_id:u64,
 }
 impl Default for AppState {
-    fn default()->Self { Self { data_root:String::new(),documents:vec![],thumbnails:vec![],current_index:0,style_previews:BTreeMap::new(),
+    fn default()->Self { Self { reference:reference::State::default(), data_root:String::new(),documents:vec![],thumbnails:vec![],current_index:0,style_previews:BTreeMap::new(),
         project_name:"未命名工程".into(),project_path:None,presets:vec![],presets_open:false,last_preset:None,
         color_clipboard:None,export_options:core::ExportOptions::default(),export_format:ExportFormat::Jpeg,
         preview:None,original_preview:None,preferences:Preferences::default(),zoom:ZoomMode::Fit,
@@ -110,20 +114,20 @@ impl AppState {
     fn current(&self)->Option<&PhotoDocument> { self.documents.get(self.current_index) }
     fn snapshot(&self)->AppSnapshot {
         let doc=self.current();
-        AppSnapshot { data_root:self.data_root.clone(),project_name:self.project_name.clone(),project_path:self.project_path.clone(),
+        AppSnapshot { reference:self.reference.view(), data_root:self.data_root.clone(),project_name:self.project_name.clone(),project_path:self.project_path.clone(),
             presets:self.presets.clone(),recent_presets:self.preferences.recent_presets.clone(),presets_open:self.presets_open,
             last_preset:self.last_preset.clone(),can_paste_color:self.color_clipboard.is_some(),export_options:self.export_options.clone(),export_format:self.export_format,
             color_pipeline:doc.map(PhotoDocument::color_pipeline),image_name:doc.and_then(|d|d.source_path.file_name()).map(|s|s.to_string_lossy().into_owned()),
             image_size:doc.map(|d| {let mut geometry=d.settings.geometry;if self.crop_editing {geometry.crop=None;}core::output_dimensions(d.width(),d.height(),&geometry)}),preview:self.preview.clone(),
             original_preview:self.original_preview.clone(),photo_info:doc.map(|d|d.photo_info().clone()),
-            settings:doc.map(|d|d.settings.clone()).unwrap_or_default(),photos:self.thumbnails.clone(),style_previews:self.style_previews.clone(),
+            settings:self.effective().cloned().unwrap_or_default(),photos:self.thumbnails.clone(),style_previews:self.style_previews.clone(),
             current_index:self.current_index,luts:self.preferences.luts.clone(),favorites:self.preferences.favorites.clone(),
             selected_lut:doc.and_then(|d|d.lut_path.clone()),zoom:self.zoom.clone(),busy:self.busy,
             rendering:self.rendering,dirty:self.dirty,status:self.status.clone(),error:self.error.clone(),
             panel:self.panel,compare:self.compare,split:self.split,peeking:self.peeking,
             source_size:doc.map(|d|(d.width(),d.height())),
-            can_undo:self.histories.get(self.current_index).is_some_and(EditHistory::can_undo),
-            can_redo:self.histories.get(self.current_index).is_some_and(EditHistory::can_redo),
+            can_undo:!self.has_draft() && self.histories.get(self.current_index).is_some_and(EditHistory::can_undo),
+            can_redo:!self.has_draft() && self.histories.get(self.current_index).is_some_and(EditHistory::can_redo),
             crop_editing:self.crop_editing,selected_mask:self.selected_mask,mask_overlay:self.mask_overlay,
             progress:self.progress.clone(),can_cancel_operation:self.can_cancel_operation,diagnostics:self.diagnostics.clone(),reset_notice:self.reset_notice }
     }
@@ -154,6 +158,12 @@ impl AppRoot {
         let handler:ActionHandler=Rc::new(move|a,w,app| {
             let weak=weak.clone();
             w.defer(app,move|w,app|{
+                // Revoking a grant never depends on validating another control.
+                if matches!(a,AppAction::Reference(reference::Action::ToggleSession)) &&
+                    weak.update(app,|r,cx| {
+                        if !r.state.reference.active(){return false;}
+                        r.reference_action(reference::Action::ToggleSession,cx);true
+                    }).unwrap_or(true) {return;}
                 let Ok(view)=weak.update(app,|r,_|r.workbench.clone()) else{return;};
                 let pending=view.update(app,|view,cx|{
                     let pending=if matches!(a,AppAction::FlushInputs){Ok(None)}else{view.take_pending_input(w,cx)};
@@ -161,9 +171,9 @@ impl AppRoot {
                 });
                 let Ok(pending)=pending else{return;};
                 let _=weak.update(app,|r,cx|{
-                    let before=r.state.current().map(|d|d.settings.clone());
+                    let before=r.state.effective().cloned();
                     for input in pending{r.handle_action(input,w,cx);}
-                    let action=if let (Some(before),Some(doc))=(before,r.state.current()){rebase_action(a,&before,&doc.settings)}else{a};
+                    let action=if let (Some(before),Some(settings))=(before,r.state.effective()){rebase_action(a,&before,settings)}else{a};
                     r.handle_action(action,w,cx);
                 });
             });
@@ -177,10 +187,11 @@ impl AppRoot {
             let Ok(pending)=r.workbench.update(cx,|view,cx|view.take_pending_input(window,cx).map(|pending|{let mut queued=view.take_committed_inputs();queued.extend(pending);queued})) else{return false;};
             for input in pending{r.handle_action(input,window,cx);}
             if r.state.crop_editing {r.state.crop_editing=false;r.cancel_edit(cx);}
+            if r.guard_reference(None,window,cx) {return false;}
             if r.state.dirty {r.request_transition(PendingAction::Close,window,cx);return false;} true
         }).unwrap_or(true));
         cx.observe_window_activation(window,|r,window,cx|{
-            if !window.is_window_active() && r.state.peeking {r.state.peeking=false;r.sync_workbench(cx);}
+            if !window.is_window_active() {r.state.peeking=false;r.state.reference.clear_comparison();r.sync_workbench(cx);}
         }).detach();
         let mut root=Self {state,storage,project_path:None,project_name:"未命名工程".into(),project_requires_save_as:false,operation_id:0,
             render_id:0,render_in_flight:false,workbench,window_handle:window.window_handle(),pending_action:None,
@@ -188,11 +199,14 @@ impl AppRoot {
         root.refresh_presets(cx);root
     }
     fn handle_action(&mut self,a:AppAction,w:&mut Window,cx:&mut Context<Self>) {
+        if matches!(a,AppAction::SelectPhoto(i) if i==self.state.current_index) {return;}
         if self.state.busy && !matches!(a,AppAction::CancelOperation|AppAction::SetZoom(_)|AppAction::PeekOriginal(_)|AppAction::SetPanel(_)|AppAction::SetSplit(_)|AppAction::ToggleCompare) {return;}
         if self.state.crop_editing && matches!(a,AppAction::OpenImage|AppAction::OpenFolder|AppAction::ImportPaths(_)|AppAction::OpenProject|AppAction::SaveProject|AppAction::SaveProjectAs|AppAction::Export(_)|AppAction::ExportAll|AppAction::ImportLut|AppAction::SavePreset(_)|AppAction::OpenPreset(_)|AppAction::ApplyPreset(_,_)|AppAction::PasteColor|AppAction::Reset|AppAction::Undo|AppAction::Redo|AppAction::ClearPhotos) {
             self.state.error=Some("请先确认或取消裁剪".into());self.sync_workbench(cx);return;
         }
+        if self.guard_reference(Some(&a),w,cx) { return; }
         match a {
+            AppAction::Reference(action)=>self.reference_action(action,cx),
             AppAction::FlushInputs=>{},
             AppAction::SetControl(target,value)=>self.set_control(target,value,cx),
             AppAction::StepControl(target,delta)=>{
@@ -229,6 +243,7 @@ impl AppRoot {
                 if p!=self.state.panel {
                     if self.state.crop_editing{self.state.crop_editing=false;self.cancel_edit(cx);}else{self.end_edit(cx);}
                 }
+                if p!="landscape"{self.state.reference.clear_comparison();}
                 self.state.panel=p;self.sync_workbench(cx);
             },
             AppAction::SelectPhoto(i)=>self.select_photo(i,cx),
@@ -244,7 +259,14 @@ impl AppRoot {
                 }
                 self.edit_settings(|s|{*s=AdjustmentSettings::default();Ok(())},cx);
                 self.end_edit(cx);
-                if before.is_some()&&before!=self.state.current().map(EditState::capture){self.show_reset_notice(cx);}
+                if let Some(old)=before {
+                    if self.state.current().is_some_and(|doc|old!=EditState::capture(doc)){
+                        if self.state.current().is_some_and(|doc|old.settings==doc.settings){
+                            self.state.reference.changed();self.state.dirty=true;self.schedule_preview(false,cx);
+                        }
+                        self.show_reset_notice(cx);
+                    }
+                }
             },
             AppAction::ImportLut=>self.open_picker(PickerKind::Lut,cx),
             AppAction::SelectLut(path)=>self.select_lut(path,cx),
@@ -258,7 +280,7 @@ impl AppRoot {
             AppAction::ApplyPreset(path,p)=>self.open_preset(path,p,cx),
             AppAction::RefreshPresets=>self.refresh_presets(cx),
             AppAction::TogglePresets=>{self.state.presets_open=!self.state.presets_open;self.sync_workbench(cx);},
-            AppAction::CopyColor=>{if let Some(doc)=self.state.current(){self.state.color_clipboard=Some(doc.settings.clone());self.state.status="已复制调色；粘贴保留目标曝光、白平衡、风格及局部区域".into();self.sync_workbench(cx);}},
+            AppAction::CopyColor=>{if let Some(settings)=self.state.effective().cloned(){self.state.color_clipboard=Some(settings);self.state.status="已复制调色；粘贴保留目标曝光、白平衡、风格及局部区域".into();self.sync_workbench(cx);}},
             AppAction::PasteColor=>{
                 if let (Some(source),Some(doc))=(self.state.color_clipboard.as_ref(),self.state.current()){
                     match core::copy_color_settings(source,&doc.settings){Ok(settings)=>{
@@ -271,30 +293,26 @@ impl AppRoot {
             AppAction::SetExportLongEdge(edge)=>{if edge.is_none_or(|v|(1..=30000).contains(&v)){self.state.export_options.max_long_edge=edge;self.sync_workbench(cx);}},
             AppAction::SetExportColorSpace(space)=>{self.state.export_options.color_space=space;self.sync_workbench(cx);},
             AppAction::ExportAll=>self.open_picker(PickerKind::BatchExport,cx),
-            AppAction::ToggleCompare=>{self.state.compare=!self.state.compare;self.sync_workbench(cx);},
+            AppAction::ToggleCompare=>{self.state.reference.clear_comparison();self.state.compare=!self.state.compare;self.sync_workbench(cx);},
             AppAction::SetSplit(x)=>{self.state.split=x.clamp(0.,100.);self.sync_workbench(cx);},
             AppAction::PeekOriginal(x)=>{self.state.peeking=x;self.sync_workbench(cx);},
         }
     }
     fn edit_settings(&mut self,edit:impl FnOnce(&mut AdjustmentSettings)->CoreResult<()>,cx:&mut Context<Self>) {
         self.state.reset_notice=false;
-        let Some(doc)=self.state.documents.get_mut(self.state.current_index) else{return;};
-        let before=EditState::capture(doc);
-        let mut settings=doc.settings.clone();
-        let result=edit(&mut settings).and_then(|_|core::set_settings(doc,settings));
-        if let Err(e)=result {self.state.error=Some(e.to_string());self.sync_workbench(cx);return;}
-        let current=EditState::capture(doc);
-        if before==current{self.sync_workbench(cx);return;}
-        self.state.histories.resize_with(self.state.documents.len(),EditHistory::default);
-        self.state.histories[self.state.current_index].changed(before,&current);
-        self.state.selected_mask=self.state.selected_mask.filter(|i|*i<current.settings.masks.len());
-        self.state.dirty=true;self.state.error=None;self.schedule_preview(false,cx);
+        if self.state.has_draft(){ self.manual_draft_edit(edit,cx); return; }
+        match self.state.commit_settings(edit) {
+            Ok(true)=>self.schedule_preview(false,cx),
+            Ok(false)=>self.sync_workbench(cx),
+            Err(e)=>{self.state.error=Some(e.to_string());self.sync_workbench(cx);}
+        }
     }
     fn control_value(&self,target:&InputTarget)->Option<(f32,f32,f32)>{
         match target{
+            InputTarget::ReferenceStrength=>Some((self.ref_strength()?,0.,100.)),
             InputTarget::ExportQuality=>Some((self.state.export_options.jpeg_quality as f32,1.,100.)),
             InputTarget::ExportLongEdge=>Some((self.state.export_options.max_long_edge.unwrap_or(2048) as f32,1.,30000.)),
-            InputTarget::Global(key)=>{let &(_,min,max)=AdjustmentSettings::CONTROLS.iter().find(|(name,_,_)|*name==key)?;Some((self.state.current()?.settings.value(key)?,min,max))},
+            InputTarget::Global(key)=>{let &(_,min,max)=AdjustmentSettings::CONTROLS.iter().find(|(name,_,_)|*name==key)?;Some((self.state.effective()?.value(key)?,min,max))},
             InputTarget::Local(index,key)=>{let &(_,min,max)=core::LocalAdjustments::CONTROLS.iter().find(|(name,_,_)|*name==key)?;Some((self.state.current()?.settings.masks.get(*index)?.adjustments.value(key)?,min,max))},
             InputTarget::Straighten=>Some((self.state.current()?.settings.geometry.straighten_degrees,-15.,15.)),
             InputTarget::Feather(index)=>if let core::MaskShape::Radial{feather,..}=self.state.current()?.settings.masks.get(*index)?.shape{Some((feather*100.,0.,100.))}else{None},
@@ -305,6 +323,7 @@ impl AppRoot {
         let Some((_,min,max))=self.control_value(&target) else{return;};
         if !value.is_finite() || !(min..=max).contains(&value){self.finish_error("输入数值超出范围".into(),cx);return;}
         match target{
+            InputTarget::ReferenceStrength=>self.set_ref_strength(value,cx),
             InputTarget::ExportQuality=>{self.state.export_options.jpeg_quality=value.round() as u8;self.sync_workbench(cx);},
             InputTarget::ExportLongEdge=>{self.state.export_options.max_long_edge=Some(value.round() as u32);self.sync_workbench(cx);},
             InputTarget::Global(key)=>self.edit_settings(|s|s.set_value(&key,value),cx),
@@ -316,6 +335,7 @@ impl AppRoot {
     }
 
     fn begin_edit(&mut self,cx:&mut Context<Self>) {
+        if self.state.has_draft(){return;}
         let Some(doc)=self.state.current() else{return;};let state=EditState::capture(doc);
         if self.state.edit_dirty_before.is_none(){self.state.edit_dirty_before=Some(self.state.dirty);}
         self.state.histories.resize_with(self.state.documents.len(),EditHistory::default);
@@ -339,7 +359,7 @@ impl AppRoot {
     fn cancel_edit(&mut self,cx:&mut Context<Self>) {
         let state=self.state.histories.get_mut(self.state.current_index).and_then(EditHistory::cancel);
         if let (Some(state),Some(doc))=(state,self.state.documents.get_mut(self.state.current_index)){
-            state.restore(doc);self.state.selected_mask=None;self.schedule_preview(true,cx);
+            state.restore(doc);self.state.reference.changed();self.state.selected_mask=None;self.schedule_preview(true,cx);
             if let Some(dirty)=self.state.edit_dirty_before.take(){self.state.dirty=dirty;self.sync_workbench(cx);}
         }else{self.sync_workbench(cx);}
     }
@@ -349,6 +369,7 @@ impl AppRoot {
         let state=if redo{history.redo(current)}else{history.undo(current)};
         self.state.edit_dirty_before=None;
         if let Some(state)=state {state.restore(&mut self.state.documents[self.state.current_index]);
+            self.state.reference.changed();
             self.state.dirty=true;self.state.crop_editing=false;self.state.selected_mask=None;
             self.state.error=None;self.schedule_preview(true,cx);}
     }
@@ -442,6 +463,7 @@ impl AppRoot {
         if self.state.crop_editing {self.state.crop_editing=false;self.cancel_edit(cx);}else{self.end_edit(cx);}
         self.render_id=self.render_id.wrapping_add(1);
         for (i,doc) in self.state.documents.iter_mut().enumerate(){if i!=index {doc.evict_pixels();}}
+        self.state.reference.switch_photo();
         self.state.current_index=index;self.state.preview=None;self.state.original_preview=None;self.state.diagnostics=None;
         self.state.original_geometry=None;self.state.original_is_full=false;
         self.state.crop_editing=false;self.state.selected_mask=None;self.state.mask_overlay=false;
@@ -462,7 +484,7 @@ impl AppRoot {
             loop {
                 cx.background_executor().timer(Duration::from_millis(if first&&immediate{0}else{170})).await;
                 first=false;
-                let job=root.update(cx,|r,_|r.state.current().cloned().map(|doc| {
+                let job=root.update(cx,|r,_|r.state.primary_for_preview().map(|doc| {
                     let mut geometry=doc.settings.geometry;if r.state.crop_editing {geometry.crop=None;}
                     let matching=r.state.original_geometry==Some(geometry)&&r.state.original_preview.is_some();
                     (doc,r.render_id,r.operation_id,r.state.current_index,!matching,
@@ -493,8 +515,10 @@ impl AppRoot {
                     }
                     if id!=r.render_id || index!=r.state.current_index{return false;}
                     match result {Ok((doc,render_doc,preview,original,diagnostics,thumb))=>{
-                        if !r.state.crop_editing{if let Some(item)=r.state.thumbnails.get_mut(index){item.preview=thumb;item.adjusted=photo_is_adjusted(&doc);}}
-                        full_doc=Some(render_doc);r.state.documents[index]=doc;r.state.preview=Some(preview);r.state.diagnostics=Some(diagnostics);
+                        if !r.state.crop_editing && !r.state.has_draft(){if let Some(item)=r.state.thumbnails.get_mut(index){item.preview=thumb;item.adjusted=photo_is_adjusted(&doc);}}
+                        full_doc=Some(render_doc);
+                        if !r.state.has_draft() {r.state.documents[index]=doc;}
+                        r.state.preview=Some(preview);r.state.diagnostics=Some(diagnostics);
                         if let Some(original)=original{r.state.original_preview=Some(original);r.state.original_geometry=Some(geometry);r.state.original_is_full=false;}
                         // In 适合 mode this pass is final (no full-resolution pass follows), so don't leave a "still working" label behind.
                         // The error line is shown separately; a leftover import error must not freeze the status on 正在更新预览.
@@ -641,6 +665,7 @@ impl AppRoot {
         match core::set_lut(doc,path.as_deref()){Ok(())=>{let current=EditState::capture(doc);
             self.state.histories.resize_with(self.state.documents.len(),EditHistory::default);
             self.state.histories[self.state.current_index].changed(before,&current);
+            self.state.reference.changed();
             self.state.dirty=true;self.schedule_preview(false,cx);},Err(e)=>self.finish_error(e.to_string(),cx)}
     }
     fn save_preferences(&mut self) {
@@ -839,6 +864,7 @@ impl AppRoot {
         self.render_id=self.render_id.wrapping_add(1);
         self.cancel_style_previews();
         self.clear_operation_progress();
+        self.state.reference.switch_photo();
         self.state.documents.clear();self.state.thumbnails.clear();self.state.histories.clear();
         self.state.current_index=0;self.state.preview=None;self.state.original_preview=None;self.state.diagnostics=None;
         self.state.rendering=false;self.state.crop_editing=false;self.state.selected_mask=None;self.state.peeking=false;self.state.compare=false;self.state.reset_notice=false;

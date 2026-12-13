@@ -19,6 +19,7 @@ name = "photo_control"
 path = "src/bin/photo_control.rs"
 
 [dependencies]
+base64 = "=0.22.1"
 gpui = "=0.2.2"
 # GPUI 0.2.2 -> gpui_http_client -> zed-async-tar -> xattr 0.2.3
 # uses libc::ENOATTR on Linux; 0.2.183 is the newest version verified to retain it.
@@ -35,6 +36,12 @@ sha2 = "=0.11.1"
 thiserror = "=2.0.17"
 tempfile = "=3.27.0"
 uuid = { version = "=1.18.1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 

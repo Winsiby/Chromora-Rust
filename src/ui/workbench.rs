@@ -6,6 +6,7 @@ use chromora::core::{style_icon_shows_photo, style_preview_key, SkinRegion};
 use crate::app::{ActionHandler,AppAction,AppSnapshot,ExportFormat,ZoomMode,InputTarget};
 use super::{theme,photo_info::photo_info_panel};
 #[path="tools.rs"] mod tools;
+#[path="reference.rs"] mod reference;
 #[path="diagnostics.rs"] mod diagnostics;
 #[path="interaction.rs"] mod interaction;
 use tools::ToolState;
@@ -26,6 +27,8 @@ pub struct Workbench {
     tools:ToolState,
     sampled_pixel:Option<PixelSample>,
     show_rail:bool, show_inspector:bool, show_filmstrip:bool,
+    inspector_scroll:ScrollHandle,
+    reveal_target:Option<(String,gpui::ScrollAnchor)>,
     preview_scroll:ScrollHandle, filmstrip_scroll:ScrollHandle,
     pending_zoom:Option<PendingZoom>,
     swatch_cache:RefCell<BTreeMap<String,Vec<[u8;3]>>>,
@@ -40,12 +43,19 @@ impl Workbench {
             hsl_band:0,grade_band:0,editing_region:false,region_start:None,region_draft:None,drag_mode:DragMode::None,
             slider_drags:RefCell::new(BTreeMap::new()),slider_focus:RefCell::new(BTreeMap::new()),tools:ToolState::default(),sampled_pixel:None,
             show_rail:true,show_inspector:true,show_filmstrip:true,
+            inspector_scroll:ScrollHandle::new(),reveal_target:None,
             preview_scroll:ScrollHandle::new(),filmstrip_scroll:ScrollHandle::new(),pending_zoom:None,
             swatch_cache:RefCell::new(BTreeMap::new()),defer_fit:Cell::new(false),shown_fit:Cell::new(None)}
     }
     pub fn focus_handle(&self)->FocusHandle { self.focus.clone() }
     pub fn set_snapshot(&mut self,snapshot:AppSnapshot){
         let photo_changed=self.snapshot.current_index!=snapshot.current_index;
+        if snapshot.panel=="landscape" && ((!self.snapshot.reference.draft && snapshot.reference.draft)
+            || (!self.snapshot.reference.pending && snapshot.reference.pending)) {
+            self.show_inspector=true;
+            self.inspector_scroll.scroll_to_top_of_item(1);
+        }
+        if !snapshot.reference.draft { self.reveal_target=None; }
         if self.snapshot.preview.as_ref().map(|image|image.id)!=snapshot.preview.as_ref().map(|image|image.id)
             || self.snapshot.peeking!=snapshot.peeking || self.snapshot.compare!=snapshot.compare || self.snapshot.split!=snapshot.split {
             self.sampled_pixel=None;
@@ -174,7 +184,7 @@ impl Workbench {
             let frame_size=interaction::zoom_frame_size((w,h),content_viewport);
             let bounds=Rc::new(Cell::new(Bounds::<Pixels>::default()));let measure=bounds.clone();
             let mut photo=div().id("photo-stack").relative().overflow_hidden().flex_shrink_0().w(px(w)).h(px(h))
-                .child(img(ImageSource::Render(preview)).absolute().size_full().object_fit(ObjectFit::Fill));
+                .child(img(ImageSource::Render(preview.clone())).absolute().size_full().object_fit(ObjectFit::Fill));
             if let Some(original)=self.snapshot.original_preview.clone(){
                 if self.snapshot.peeking {
                     photo=photo.child(img(ImageSource::Render(original)).absolute().size_full().object_fit(ObjectFit::Fill));
@@ -189,6 +199,7 @@ impl Workbench {
             let mut overlay=self.snapshot.clone();if self.editing_region{overlay.settings.skin_region=self.region_draft;}
             let geometry=self.visible_geometry();let crop=self.tools.crop;let mask=self.tools.mask_draft.clone();
             photo=photo.child(canvas(move|b,_,_|{measure.set(b);},move|b,_,window,_|tools::paint_overlay(&overlay,geometry,crop,mask.clone(),b,window)).absolute().size_full());
+            if let Some(layer)=self.reference_overlay(f32::from(window.viewport_size().width)>=1320.,preview){photo=photo.child(layer);}
             let down_bounds=bounds.clone();let move_bounds=bounds.clone();
             photo=photo.on_mouse_down(MouseButton::Left,cx.listener(move|this,event:&gpui::MouseDownEvent,window,cx|{
                 window.focus(&this.focus);
@@ -263,7 +274,7 @@ impl Workbench {
                 }))).into_any_element()
     }
 
-    fn inspector(&self,cx:&mut Context<Self>)->AnyElement {
+    fn inspector(&self,wide:bool,cx:&mut Context<Self>)->AnyElement {
         if !self.show_inspector {
             return self.restore_strip("restore-inspector",false,cx);
         }
@@ -274,14 +285,16 @@ impl Workbench {
         let heading=div().flex_shrink_0().px(px(INSET)).py(px(15.)).border_b_1().border_color(theme::edge())
             .child(div().flex().items_center().justify_between().gap(px(8.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .when(self.snapshot.reference.active && self.snapshot.panel!="project",|d|d.child(
+                    action_button("revoke-live","智能体 · 撤销授权",true,true,AppAction::Reference(crate::app::reference::Action::ToggleSession),self.on_action.clone())))
                 .child(self.chrome_icon_button("collapse-inspector",Chevron::Right,cx.listener(|this,_,window,cx|{
                     window.focus(&this.focus);this.show_inspector=false;this.defer_fit.set(true);cx.notify();
                 }))))
             .child(div().mt(px(4.)).text_size(px(11.)).text_color(theme::muted()).child(description));
-        let mut body=div().id("inspector-scroll").flex().flex_col().gap(px(10.)).p(px(INSET)).min_h_0().flex_1().overflow_y_scroll();
+        let mut body=div().id("inspector-scroll").track_scroll(&self.inspector_scroll).flex().flex_col().gap(px(10.)).p(px(INSET)).min_h_0().flex_1().overflow_y_scroll();
         match self.snapshot.panel {
             "landscape"=>{
-                body=body.child(self.diagnostics_panel()).child(self.color_copy_buttons());
+                body=body.child(self.diagnostics_panel()).child(self.reference_card(wide,cx)).child(self.color_copy_buttons());
                 body=body.child(self.group_header("base","基础调色",cx));
                 if self.group_open("base"){
                 for (key,label,min,max,step) in [
@@ -345,7 +358,7 @@ impl Workbench {
             "crop"=>{body=body.child(self.crop_editor(cx));},
             "masks"=>{body=body.child(self.mask_editor(cx));},
             "project"=>{
-                body=body.child(section_title("工程文件"))
+                body=body.child(self.agent_panel()).child(section_title("工程文件"))
                     .child(div().text_xs().text_color(theme::muted()).child(format!("数据目录：{}",self.snapshot.data_root)))
                     // The pipeline version now lives on 信息 (处理版本); only the save-as reminder for old projects stays here.
                     .when(matches!(self.snapshot.color_pipeline,Some(chromora::core::ColorPipeline::LegacySrgb|chromora::core::ColorPipeline::HqSrgb)),
@@ -392,7 +405,8 @@ impl Workbench {
     }
     fn control(&self,key:&str,label:&str,min:f32,max:f32,step:f32,cx:&mut Context<Self>)->gpui::AnyElement {
         let default=if key=="lutStrength"{100.}else{0.};
-        self.numeric_control(key,label,self.snapshot.settings.value(key).unwrap_or(default),min,max,step,default,self.enabled(),InputTarget::Global(key.into()),cx)
+        let marked=if self.snapshot.reference.locks.contains(key){format!("锁 {label}")}else if self.snapshot.reference.changed.contains_key(key){format!("• {label}")}else{label.to_owned()};
+        self.numeric_control(key,&marked,self.snapshot.settings.value(key).unwrap_or(default),min,max,step,default,self.enabled(),InputTarget::Global(key.into()),cx)
     }
     fn preset_buttons(&self,portrait:bool)->impl IntoElement + use<> {
         let mut body=div().flex().flex_col().gap(px(8.)).pb(px(12.)).border_b_1().border_color(theme::edge())
@@ -635,7 +649,7 @@ impl Render for Workbench {
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement {
         let pending=self.pending_zoom.take();
         let merged=toolbar_merged(window);
-        let body=self.canvas_area(window,cx,pending);let inspector=self.inspector(cx);
+        let body=self.canvas_area(window,cx,pending);let inspector=self.inspector(f32::from(window.viewport_size().width)>=1320.,cx);
         let fit_percent=self.fit_zoom_percent(window);
         let header=(!merged).then(||self.canvas_header(fit_percent));
         div().id("chromora-workbench").track_focus(&self.focus).size_full().flex().flex_col().font_family("Microsoft YaHei UI").text_size(px(13.)).text_color(theme::text()).bg(theme::shell())

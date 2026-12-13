@@ -1,0 +1,44 @@
+name: Build Chromora Windows installer
+on:
+  push:
+    branches: ['build/windows-installer-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.89.0'
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate and build Windows binaries
+        shell: pwsh
+        run: |
+          & ./scripts/verify-native-hashes.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo install --locked cargo-about --version 0.6.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and smoke-test Setup.exe
+        shell: pwsh
+        run: |
+          $cargo = Get-Content -Raw -LiteralPath Cargo.toml
+          if ($cargo -notmatch '(?m)^version\s*=\s*"(?<v>\d+\.\d+\.\d+)"') { throw 'Missing package version.' }
+          $version = $Matches.v + '-test-' + $env:GITHUB_SHA.Substring(0,7)
+          & ./scripts/package-installer.ps1 -Version $version -SmokeTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Chromora-Windows-x64-Installer
+          path: |
+            dist/*-Setup.exe
+            dist/*-Setup.exe.sha256
+          if-no-files-found: error

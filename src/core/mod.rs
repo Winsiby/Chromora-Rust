@@ -61,3 +61,6 @@ pub fn hex_lower(bytes: &[u8]) -> String {
         out
     })
 }
+
+/// Reference matching on immutable, native document snapshots.
+pub mod reference_match;

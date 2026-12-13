@@ -4,10 +4,11 @@
   Assemble the Windows x64 portable zip for a Chromora version tag.
 
 .DESCRIPTION
-  Verifies the bundled native binaries, copies the release exe, libraw.dll,
+  Verifies the bundled native binaries, copies both release executables, libraw.dll,
   official MSVC x64 CRT DLLs from the local Visual Studio installation, third-party
   licenses, Rust dependency notices, and the film-style pack, then writes
-  SHA256SUMS.txt and a UTF-8 zip.
+  SHA256SUMS.txt and a UTF-8 zip. Tests the CLI from a fresh extraction before
+  the workflow can upload the artifact or publish it.
 
   When scripts/verify-native-hashes.ps1 is present (owned by the CI change), this
   script calls it. It does not add or replace that shared verifier. Until that
@@ -278,7 +279,7 @@ function Write-CrtProvenance {
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add("# 随应用部署的 VC 运行库")
     $lines.Add("")
-    $lines.Add("以下 DLL 与 chromora.exe、libraw.dll 放在同一目录。它们从本构建机的 Visual Studio 安装目录原样复制，没有修改，也不是另行编译或替换的运行库。")
+    $lines.Add("以下 DLL 与 chromora.exe、photo_control.exe、libraw.dll 放在同一目录。它们从本构建机的 Visual Studio 安装目录原样复制，没有修改，也不是另行编译或替换的运行库。")
     $lines.Add("")
     $lines.Add("- 来源目录：``$CrtDirectory``")
     $lines.Add("- 目录名：``$(Split-Path -Leaf $CrtDirectory)``")
@@ -373,7 +374,8 @@ function Write-RustNotices {
     $header = @(
         "Portable release: Chromora $ReleaseVersion Windows x64"
         "Git commit: $Sha"
-        "Crate versions below come from Cargo.lock. The chromora crate version in Cargo.toml is not this portable release version."
+        "Executables: chromora.exe and photo_control.exe"
+        "Crate versions below come from Cargo.lock; a test archive name may include a commit suffix."
         ""
     ) -join "`n"
     Write-Utf8File -Path $Destination -Content ($header + $body) -Bom $false -CrLf $false
@@ -449,6 +451,10 @@ function Write-UsageNotes {
     $lines.Add("1. 将整个 ZIP 解压到一个可写文件夹。")
     $lines.Add("2. 双击 chromora.exe。保持所有 DLL 和程序在同一个目录。")
     $lines.Add('3. 左侧“项目”面板中，“数据目录：”后面是本次实际数据根目录。风格文件不会自动出现，导入步骤见下文。')
+    $lines.Add("")
+    $lines.Add("本机命令行：在解压目录打开 PowerShell，运行 .\photo_control.exe --help。")
+    $lines.Add("离线请求示例见 docs\photo-control.md。实时控制默认关闭，须先在工作台授权。")
+    $lines.Add("请将 photo_control.exe 与 chromora.exe 及全部 DLL 保持在同一目录。")
     $lines.Add("")
     $lines.Add("源码与使用文档：$sourceUrl")
     $lines.Add("")
@@ -580,9 +586,12 @@ if (-not $CommitSha) {
     }
 }
 
-$exe = Join-Path $Root "target/release/chromora.exe"
-if (-not (Test-Path -LiteralPath $exe)) {
-    throw "Missing $exe. Run 'cargo build --locked --release' before packaging."
+$executables = @("chromora.exe", "photo_control.exe")
+foreach ($name in $executables) {
+    $exe = Join-Path $Root "target/release/$name"
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or (Get-Item -LiteralPath $exe).Length -eq 0) {
+        throw "Missing or empty $exe. Run 'cargo build --locked --release --bins' before packaging."
+    }
 }
 
 $stageName = "Chromora-$Version-Windows-x64"
@@ -595,7 +604,10 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-Copy-ByteForByte -Source $exe -Destination (Join-Path $stage "chromora.exe")
+foreach ($name in $executables) {
+    Copy-ByteForByte -Source (Join-Path $Root "target/release/$name") -Destination (Join-Path $stage $name)
+}
+Copy-ByteForByte -Source (Join-Path $Root "docs/photo-control.md") -Destination (Join-Path $stage "docs/photo-control.md")
 Copy-ByteForByte -Source (Join-Path $Root "native/libraw/bin/libraw.dll") -Destination (Join-Path $stage "libraw.dll")
 
 $crtDirectory = Find-OfficialCrtDirectory
@@ -659,8 +671,8 @@ if (Test-Path -LiteralPath $zipPath) {
 }
 Invoke-PythonZip -Stage $stage -ZipPath $zipPath
 
-$required = @(
-    "chromora.exe",
+$required = $executables + @(
+    "docs/photo-control.md",
     "libraw.dll",
     "使用说明.txt",
     "运行库来源.md",
@@ -675,6 +687,7 @@ $required = @(
     "chromora-film-styles-v1/配方目录与来源.json"
 ) + $CrtDllNames
 Assert-ZipEntries -ZipPath $zipPath -Stage $stage -StageName $stageName -Required $required
+& (Join-Path $PSScriptRoot "portable/test-archive.ps1") -ZipPath $zipPath
 
 $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $tick = [char]96
@@ -686,6 +699,7 @@ $releaseLines = @(
     "3. 双击 ${tick}chromora.exe${tick} 启动。",
     "",
     "包内附有使用说明、原生依赖许可和文件校验清单。",
+    '本机命令行：在解压目录运行 `.\photo_control.exe --help`，详见 `docs/photo-control.md`。',
     '风格文件在压缩包的 chromora-film-styles-v1 中，不会自动导入。请按使用说明.txt 复制到程序读取的“数据\预设”。步骤如下：'
 ) + @(Get-StylePackLines) + @(
     "",

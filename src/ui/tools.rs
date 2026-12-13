@@ -36,7 +36,8 @@ impl Workbench {
     pub(super) fn group_open(&self,key:&'static str)->bool{self.tools.groups.get(key).copied().unwrap_or(key=="base")}
     pub(super) fn group_header(&self,key:&'static str,label:&'static str,cx:&mut Context<Self>)->AnyElement{
         let open=self.group_open(key);
-        div().id(SharedString::from(format!("group-{key}"))).w_full().flex().items_center().justify_between().min_h(px(34.)).px(px(2.)).py(px(5.))
+        let label=if self.snapshot.reference.locks.contains(key){format!("锁 {label}")}else if self.snapshot.reference.changed.contains_key(key){format!("• {label}")}else{label.to_string()};
+        div().id(SharedString::from(format!("group-{key}"))).anchor_scroll(self.anchor_for(key)).w_full().flex().items_center().justify_between().min_h(px(34.)).px(px(2.)).py(px(5.))
             .border_b_1().border_color(theme::edge()).rounded(px(4.)).cursor_pointer().hover(|style|style.bg(theme::elevated()))
             .child(div().flex().items_center().gap(px(8.))
                 .child(chevron(if open{Chevron::Down}else{Chevron::Right},if open{theme::accent()}else{theme::faint()}))
@@ -122,7 +123,7 @@ impl Workbench {
         let nested=self.snapshot.crop_editing;
         // Temperature and tint draw which way they push the color instead of a plain track.
         let gradient=track_gradient(&id);
-        let mut track=div().id(SharedString::from(format!("slider-{id}"))).relative().h(px(18.)).flex_1().min_w_0().rounded(px(3.)).track_focus(&focus).focus(|style|style.bg(theme::well()))
+        let mut track=div().id(SharedString::from(format!("slider-{id}"))).anchor_scroll(self.anchor_for(&id)).relative().h(px(18.)).flex_1().min_w_0().rounded(px(3.)).track_focus(&focus).focus(|style|style.bg(theme::well()))
             .child(canvas(move|b,_,_|{measure.set(b);},move|b,_,window:&mut Window,_|{
                 let width=f32::from(b.size.width).max(0.);
                 let left=b.origin.x;let center=b.origin.y+b.size.height/2.;
