@@ -209,7 +209,9 @@ fn exact_copy_apply_undo_redo_and_reopen_need_no_reference() {
     .unwrap();
     let source = Source {
         id: "ref1".into(),
-        path: path.clone(),
+        path: live::validate_reference_path(
+            &dir.path().canonicalize().unwrap(), "reference.json",
+        ).unwrap(),
         relative: Some("reference.json".into()),
         photo: None,
     };
