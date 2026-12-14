@@ -14,16 +14,24 @@ pub struct InlineInput {
     submit: Submit,
     cancel: Cancel,
     error: Option<String>,
+    // Numeric fields open with the whole value selected; a click inside the
+    // field must restore that selection or the next keystrokes append to it
+    // (turning "11" + "0" into "110") instead of replacing it.
+    select_all_on_click: bool,
 }
 
 impl InlineInput {
-    pub fn new(text: String, submit: Submit, cancel: Cancel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(text: String, submit: Submit, cancel: Cancel, select_all_on_click: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let end = text.len();
         let focus = cx.focus_handle();
         cx.on_blur(&focus, window, |this, window, cx| this.submit_deferred(None, window, cx)).detach();
-        Self { focus, text, selection: 0..end, marked: None, submit, cancel, error: None }
+        Self { focus, text, selection: 0..end, marked: None, submit, cancel, error: None, select_all_on_click }
     }
     pub fn text(&self) -> &str { &self.text }
+    fn select_all(&mut self) {
+        self.selection = 0..self.text.len();
+        self.marked = None;
+    }
     pub fn show_error(&mut self, error: String, cx: &mut Context<Self>) { self.error = Some(error); cx.notify(); }
     fn submit_deferred(&self, tab_backwards: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let submit = self.submit.clone(); let text = self.text.clone(); let input = cx.weak_entity();
@@ -65,8 +73,11 @@ impl Render for InlineInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity(); let focus = self.focus.clone();
         div().id("inline-input").track_focus(&self.focus).w_full().flex().flex_col().gap(px(4.))
-            .child(div().relative().w_full().min_h(px(24.)).px(px(6.)).py(px(3.)).rounded(px(4.))
+            .child(div().id("inline-input-text").relative().w_full().min_h(px(24.)).px(px(6.)).py(px(3.)).rounded(px(4.))
                 .bg(theme::elevated()).border_1().border_color(if self.error.is_some(){theme::error()}else{theme::accent()})
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.select_all_on_click { this.select_all(); cx.notify(); }
+                }))
                 .child(div().truncate().text_size(px(12.)).text_color(theme::text())
                     .bg(if self.selection.is_empty(){theme::elevated()}else{gpui::Rgba{a:0.18,..theme::accent()}})
                     .child(if self.text.is_empty(){"│".to_string()}else{self.text.clone()}))
