@@ -110,7 +110,8 @@ impl Workbench {
         let cancel=Rc::new(move|w:&mut Window,app:&mut App|{let _=cancel_weak.update(app,|this,cx|{
             if this.tools.input_generation==generation {this.tools.input=None;this.tools.input_spec=None;w.focus(&this.focus);cx.notify();}
         });});
-        let input=cx.new(|cx|InlineInput::new(value,submit,cancel,w,cx));
+        let select_all_on_click=range.is_some();
+        let input=cx.new(|cx|InlineInput::new(value,submit,cancel,select_all_on_click,w,cx));
         w.focus(&input.read(cx).focus);self.tools.input=Some((id,input));self.tools.input_spec=Some((target,range));cx.notify();
     }
     pub(super) fn numeric_control(&self,id:&str,label:&str,value:f32,min:f32,max:f32,step:f32,default:f32,enabled:bool,target:InputTarget,cx:&mut Context<Self>)->AnyElement{
@@ -118,7 +119,7 @@ impl Workbench {
         let origin=if min<0. && max>0.{-min/(max-min)}else{0.};
         let drag=slider_drag_flag(&self.slider_drags,&id);if !enabled{drag.set(false);}
         let bounds=Rc::new(Cell::new(Bounds::<Pixels>::default()));let measure=bounds.clone();let down=bounds.clone();let movement=bounds.clone();
-        let target_down=target.clone();let target_move=target.clone();let drag_down=drag.clone();let drag_move=drag.clone();let drag_up=drag.clone();let key_target=target.clone();
+        let target_down=target.clone();let target_move=target.clone();let target_up=target.clone();let target_out=target.clone();let drag_down=drag.clone();let drag_move=drag.clone();let drag_up=drag.clone();let drag_out=drag.clone();let bounds_up=bounds.clone();let bounds_out=bounds.clone();let key_target=target.clone();
         let focus=self.slider_focus.borrow_mut().entry(id.clone()).or_insert_with(||cx.focus_handle()).clone();let focus_down=focus.clone();
         let nested=self.snapshot.crop_editing;
         // Temperature and tint draw which way they push the color instead of a plain track.
@@ -145,8 +146,11 @@ impl Workbench {
         if enabled{track=track.cursor_ew_resize()
             .on_mouse_down(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseDownEvent,w,cx|{if !this.commit_pending_input(w,cx){return;}w.focus(&focus_down);drag_down.set(true);if !nested{this.dispatch(AppAction::BeginEdit,w,cx);}let v=slider_value(e.position,down.get(),min,max,step);this.dispatch(this.action_for_value(&target_down,v),w,cx);}))
             .on_mouse_move(cx.listener(move|this,e:&gpui::MouseMoveEvent,w,cx|{if drag_move.get()&&e.dragging(){let v=slider_value(e.position,movement.get(),min,max,step);this.dispatch(this.action_for_value(&target_move,v),w,cx);}}))
-            .on_mouse_up(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag_up.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}))
-            .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,_,w,cx|{if drag.replace(false)&&!nested{this.dispatch(AppAction::EndEdit,w,cx);}}))
+            // Releasing outside the track still delivers the final position here;
+            // apply it (clamped to the endpoint) before closing the edit, or a
+            // drag past either end would stop at the last move inside the track.
+            .on_mouse_up(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseUpEvent,w,cx|{if drag_up.replace(false){let v=slider_value(e.position,bounds_up.get(),min,max,step);this.dispatch(this.action_for_value(&target_up,v),w,cx);if !nested{this.dispatch(AppAction::EndEdit,w,cx);}}}))
+            .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseUpOutEvent,w,cx|{if drag_out.replace(false){let v=slider_value(e.position,bounds_out.get(),min,max,step);this.dispatch(this.action_for_value(&target_out,v),w,cx);if !nested{this.dispatch(AppAction::EndEdit,w,cx);}}}))
             // Replaces the old −/+ buttons: once a slider is clicked, arrow keys step it (Shift ×10).
             // Esc hands focus back to the workbench, so the arrows switch photos again.
             .on_key_down(cx.listener(move|this,e:&gpui::KeyDownEvent,w,cx|{
@@ -340,7 +344,21 @@ fn track_gradient(id:&str)->Option<(gpui::Rgba,gpui::Rgba)>{
         _=>None,
     }
 }
-fn slider_value(p:Point<Pixels>,bounds:Bounds<Pixels>,min:f32,max:f32,step:f32)->f32{let f=((f32::from(p.x)-f32::from(bounds.origin.x))/f32::from(bounds.size.width).max(1.)).clamp(0.,1.);((min+f*(max-min))/step).round().mul_add(step,0.).clamp(min,max)}
+fn slider_value(p:Point<Pixels>,bounds:Bounds<Pixels>,min:f32,max:f32,step:f32)->f32{
+    if !min.is_finite() || !max.is_finite() || min>max || !step.is_finite() || step<=0. {return min;}
+    let width=f32::from(bounds.size.width);
+    if width<=0. {return min;}
+    let left=f32::from(bounds.origin.x);
+    let x=f32::from(p.x);
+    // Positions past either end clamp to the endpoint, and the innermost
+    // couple of pixels snap to it too, so 0% / 100% are always reachable
+    // even when the last delivered move event lands just inside the track.
+    let edge=(width/4.).min(2.);
+    if x<=left+edge {return min;}
+    if x>=left+width-edge {return max;}
+    let f=((x-left)/width).clamp(0.,1.);
+    ((min+f*(max-min))/step).round().mul_add(step,0.).clamp(min,max)
+}
 /// The crop rectangle after the photo turns `turns` quarter turns, using the same mapping
 /// `source_to_output` uses for `quarter_turns`, so the crop keeps framing the same content.
 fn rotate_crop_rect(r:NormalizedRect,turns:u8)->NormalizedRect{
@@ -398,6 +416,17 @@ pub(super) fn paint_overlay(snapshot:&AppSnapshot,geometry:GeometrySettings,crop
         assert!(parse_numeric_input("1",0.,100.,0.).is_err());
         assert_eq!(parse_numeric_input("96",1.,100.,1.).unwrap(),96.);
         assert!(parse_numeric_input("0",1.,30000.,1.).is_err());
+    }
+    #[test]fn slider_value_reaches_both_endpoints_from_outside_the_track(){
+        let bounds=Bounds::new(point(px(100.),px(0.)),gpui::size(px(200.),px(18.)));
+        assert_eq!(slider_value(point(px(40.),px(9.)),bounds,0.,100.,1.),0.);
+        assert_eq!(slider_value(point(px(101.),px(9.)),bounds,0.,100.,1.),0.);
+        assert_eq!(slider_value(point(px(200.),px(9.)),bounds,0.,100.,1.),50.);
+        assert_eq!(slider_value(point(px(299.),px(9.)),bounds,0.,100.,1.),100.);
+        assert_eq!(slider_value(point(px(360.),px(9.)),bounds,0.,100.,1.),100.);
+        assert_eq!(slider_value(point(px(100.),px(9.)),bounds,-3.,3.,0.05),-3.);
+        assert_eq!(slider_value(point(px(300.),px(9.)),bounds,-3.,3.,0.05),3.);
+        assert_eq!(slider_value(point(px(200.),px(9.)),bounds,-3.,3.,0.05),0.);
     }
     #[test]fn mask_names_count_characters_and_reject_blank_drafts(){
         assert_eq!(parse_mask_name("  天空补光  ").unwrap(),"天空补光");

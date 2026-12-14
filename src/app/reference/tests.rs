@@ -122,6 +122,28 @@ fn concurrent_clients_cannot_overwrite_a_hand_edit() {
 }
 
 #[test]
+fn strength_endpoints_restore_base_and_full_settings() {
+    let mut base = AdjustmentSettings::default();
+    base.set_value("exposure", 0.1).unwrap();
+    base.set_value("contrast", 5.).unwrap();
+    let mut full = base.clone();
+    full.set_value("exposure", 0.4).unwrap();
+    full.set_value("contrast", 25.).unwrap();
+    full.set_value("blueSat", -20.).unwrap();
+    full.curves.insert("rgb".into(), vec![[0., 0.], [0.5, 0.65], [1., 1.]]);
+    let mut d = Draft::empty(&base, None);
+    d.full = full.clone();
+    d.set_strength(0.).unwrap();
+    assert_eq!(d.shown, base);
+    assert_eq!(d.strength, 0.);
+    d.set_strength(1.).unwrap();
+    assert_eq!(d.shown, full);
+    assert_eq!(d.strength, 1.);
+    d.set_strength(0.).unwrap();
+    assert_eq!(d.shown, base);
+}
+
+#[test]
 fn patch_rejects_invalid_values_atomically() {
     let mut d = Draft::empty(&AdjustmentSettings::default(), None);
     for patch in [
