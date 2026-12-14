@@ -823,6 +823,7 @@ version = "0.10.2"
 dependencies = [
  "base64",
  "cc",
+ "embed-resource",
  "gpui",
  "image",
  "jpeg-encoder",

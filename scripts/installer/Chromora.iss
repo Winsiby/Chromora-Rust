@@ -25,6 +25,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 UninstallDisplayIcon={app}\chromora.exe
+SetupIconFile=..\..\assets\branding\chromora-app-icon.ico
 OutputDir={#InstallerOutput}
 OutputBaseFilename=Chromora-{#VersionName}-Windows-x64-Setup
 Compression=lzma2
