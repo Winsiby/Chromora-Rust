@@ -13,13 +13,13 @@
 
 [Setup]
 AppId={{DB07078D-A35B-4D71-8E4A-03614498302E}
-AppName=Chromora
+AppName=FrameDye
 AppVersion={#VersionName}
-AppPublisher=Chromora
+AppPublisher=FrameDye
 AppPublisherURL=https://github.com/Winsiby/Chromora-Rust
 VersionInfoVersion={#NumericVersion}.0
-DefaultDirName={userpf}\Chromora
-DefaultGroupName=Chromora
+DefaultDirName={userpf}\FrameDye
+DefaultGroupName=FrameDye
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
@@ -27,7 +27,7 @@ ArchitecturesInstallIn64BitMode=x64os
 UninstallDisplayIcon={app}\chromora.exe
 SetupIconFile=..\..\assets\branding\chromora-app-icon.ico
 OutputDir={#InstallerOutput}
-OutputBaseFilename=Chromora-{#VersionName}-Windows-x64-Setup
+OutputBaseFilename=FrameDye-{#VersionName}-Windows-x64-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -39,11 +39,11 @@ MinVersion=10.0
 Source: "{#StagePath}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Chromora"; Filename: "{app}\chromora.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Chromora"; Filename: "{app}\chromora.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\FrameDye"; Filename: "{app}\chromora.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\FrameDye"; Filename: "{app}\chromora.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Run]
-Filename: "{app}\chromora.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Chromora}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\chromora.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,FrameDye}"; Flags: nowait postinstall skipifsilent

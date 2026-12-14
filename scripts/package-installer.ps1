@@ -30,7 +30,7 @@ if (-not (Test-Path -LiteralPath $IsccPath -PathType Leaf)) { throw "ISCC.exe no
 if ($LASTEXITCODE -ne 0) { throw 'The verified Windows payload could not be built.' }
 if (-not (Test-Path -LiteralPath $portable -PathType Leaf)) { throw 'Missing verified portable payload.' }
 
-$setup = Join-Path $dist "$name-Setup.exe"
+$setup = Join-Path $dist "FrameDye-$Version-Windows-x64-Setup.exe"
 if (Test-Path -LiteralPath $setup) { throw "Refusing to overwrite an existing installer: $setup" }
 & $IsccPath "/DStagePath=$stage" "/DVersionName=$Version" "/DNumericVersion=$numeric" "/DInstallerOutput=$dist" $spec
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) {

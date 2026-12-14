@@ -89,7 +89,7 @@ impl Workbench {
                 .child(div().w(px(34.)).h(px(34.)).rounded(px(8.)).overflow_hidden().bg(theme::well())
                     .child(img(ImageSource::Image(branding_icon())).size_full().object_fit(ObjectFit::Contain)))
                 .child(div().mr(px(16.))
-                    .child(div().font_family("Segoe UI").text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Chromora")))
+                    .child(div().font_family("Segoe UI").text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("FrameDye")))
                 .child(action_button("open-images","导入照片",!busy,false,AppAction::OpenImage,self.on_action.clone()))
                 .child(action_button("open-folder","导入文件夹",!busy,false,AppAction::OpenFolder,self.on_action.clone()))
                 .child(action_button("open-project","打开工程",!busy,false,AppAction::OpenProject,self.on_action.clone())))

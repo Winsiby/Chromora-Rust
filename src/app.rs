@@ -146,8 +146,7 @@ pub struct AppRoot {
     style_preview_id:u64, style_preview_photo:Option<String>, style_preview_cancel:Option<core::RenderCancellation>,
 }
 impl AppRoot {
-    pub fn new(window:&mut Window,cx:&mut Context<Self>)->Self {
-        let storage=StoragePaths::default_for_platform();
+    pub fn new(window:&mut Window,cx:&mut Context<Self>,storage:StoragePaths)->Self {
         let mut state=AppState::default();
         state.data_root=storage.root.to_string_lossy().into_owned();
         if let Err(e)=storage.ensure_data_dirs() {state.error=Some(e.to_string());}
@@ -407,7 +406,7 @@ impl AppRoot {
             let receiver=cx.prompt_for_paths(PathPromptOptions {files:!matches!(kind,PickerKind::Folder|PickerKind::BatchExport),
                 directories:matches!(kind,PickerKind::Folder|PickerKind::BatchExport),multiple:matches!(kind,PickerKind::Images),
                 prompt:Some(match kind {PickerKind::Images=>"导入照片",PickerKind::Folder=>"导入照片目录",
-                    PickerKind::Project=>"打开 Chromora 工程",PickerKind::Lut=>"导入 sRGB 3D .cube",PickerKind::BatchExport=>"选择批量导出目录",_=>"打开个人预设"}.into())});
+                    PickerKind::Project=>"打开 FrameDye 工程",PickerKind::Lut=>"导入 sRGB 3D .cube",PickerKind::BatchExport=>"选择批量导出目录",_=>"打开个人预设"}.into())});
             cx.spawn(async move|root,cx|{
                 let result=match receiver.await {Ok(Ok(p))=>Ok(p),Ok(Err(e))=>Err(e.to_string()),Err(e)=>Err(e.to_string())};
                 let _=root.update(cx,|r,cx|r.handle_selection(kind,id,result,cx));
@@ -742,7 +741,7 @@ impl AppRoot {
         }).detach();
     }
     fn suggested_name(&self,extension:&str)->String {
-        let stem=self.state.current().and_then(|d|d.source_path.file_stem()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"Chromora".into());
+        let stem=self.state.current().and_then(|d|d.source_path.file_stem()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"FrameDye".into());
         format!("{stem}_编辑.{extension}")
     }
     fn begin_operation(&mut self,status:&str,cx:&mut Context<Self>)->u64 {
@@ -999,10 +998,10 @@ fn collect_images_cancellable(path:&Path,files:&mut Vec<PathBuf>,errors:&mut Vec
     },Err(e)=>errors.push(format!("{}：{e}",path.display()))}}
     Ok(())
 }
-pub fn run(){Application::new().run(|cx:&mut App|{
+pub fn run(data_root:Option<std::path::PathBuf>){Application::new().run(move |cx:&mut App|{
     let bounds=Bounds::centered(None,size(px(1440.),px(920.)),cx);
     cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),window_min_size:Some(Size{width:px(1024.),height:px(650.)}),..Default::default()},
-        |w,cx|{w.set_window_title("Chromora");cx.new(|cx|AppRoot::new(w,cx))}).expect("无法创建 Chromora 窗口");cx.activate(true);
+        move |w,cx|{w.set_window_title("FrameDye");let storage=data_root.map(StoragePaths::from_root).unwrap_or_else(StoragePaths::default_for_platform);cx.new(|cx|AppRoot::new(w,cx,storage))}).expect("无法创建 FrameDye 窗口");cx.activate(true);
 });}
 
 #[cfg(test)]
