@@ -73,7 +73,7 @@ impl Render for InlineInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity(); let focus = self.focus.clone();
         div().id("inline-input").track_focus(&self.focus).w_full().flex().flex_col().gap(px(4.))
-            .child(div().relative().w_full().min_h(px(24.)).px(px(6.)).py(px(3.)).rounded(px(4.))
+            .child(div().id("inline-input-text").relative().w_full().min_h(px(24.)).px(px(6.)).py(px(3.)).rounded(px(4.))
                 .bg(theme::elevated()).border_1().border_color(if self.error.is_some(){theme::error()}else{theme::accent()})
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.select_all_on_click { this.select_all(); cx.notify(); }

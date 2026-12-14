@@ -150,7 +150,7 @@ impl Workbench {
             // apply it (clamped to the endpoint) before closing the edit, or a
             // drag past either end would stop at the last move inside the track.
             .on_mouse_up(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseUpEvent,w,cx|{if drag_up.replace(false){let v=slider_value(e.position,bounds_up.get(),min,max,step);this.dispatch(this.action_for_value(&target_up,v),w,cx);if !nested{this.dispatch(AppAction::EndEdit,w,cx);}}}))
-            .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseUpOutEvent,w,cx|{if drag_out.replace(false){let v=slider_value(e.position,bounds_out.get(),min,max,step);this.dispatch(this.action_for_value(&target_out,v),w,cx);if !nested{this.dispatch(AppAction::EndEdit,w,cx);}}}))
+            .on_mouse_up_out(MouseButton::Left,cx.listener(move|this,e:&gpui::MouseUpEvent,w,cx|{if drag_out.replace(false){let v=slider_value(e.position,bounds_out.get(),min,max,step);this.dispatch(this.action_for_value(&target_out,v),w,cx);if !nested{this.dispatch(AppAction::EndEdit,w,cx);}}}))
             // Replaces the old −/+ buttons: once a slider is clicked, arrow keys step it (Shift ×10).
             // Esc hands focus back to the workbench, so the arrows switch photos again.
             .on_key_down(cx.listener(move|this,e:&gpui::KeyDownEvent,w,cx|{
